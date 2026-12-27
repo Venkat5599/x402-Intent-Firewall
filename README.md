@@ -51,7 +51,7 @@ The order of the checks, the intent states and the review scoring are in [Archit
 
 ## Getting started
 
-Open the [app](https://x402-intent-firewall.vercel.app/app) and type an amount: it asks the live contract, and needs no wallet. To send, connect a wallet on Cronos testnet with CRO from the [faucet](https://faucet.cronos.org).
+Open the [app](https://x402-intent-firewall.vercel.app/app) and type an amount: it asks the live contract, and needs no wallet. To send, connect a wallet on Cronos testnet with CRO from the [faucet](https://faucet.cronos.com).
 
 To run it locally you need Node 22 or newer.
 
@@ -111,6 +111,16 @@ This deploys both contracts, sets the limits, connects them, reads everything ba
 | X402PaymentFirewall | [`0xC3C4E069B294C8ED3841c87d527c942F873CFAA9`](https://cronos.org/explorer/testnet3/address/0xC3C4E069B294C8ED3841c87d527c942F873CFAA9) |
 | X402PolicyEngine | [`0xD0CE6F16969d81997750afE018A34921DeDd04A0`](https://cronos.org/explorer/testnet3/address/0xD0CE6F16969d81997750afE018A34921DeDd04A0) |
 
+### Hosting the backend
+
+The backend bundles to one file and runs as a locked-down systemd service. It listens on localhost, so put a reverse proxy with HTTPS in front.
+
+```bash
+npm run bundle -w backend     # backend/bundle/server.cjs
+```
+
+Copy the bundle to `/opt/x402-firewall/server.cjs`, [`deploy/x402-firewall.service`](deploy/x402-firewall.service) to `/etc/systemd/system/`, and the backend variables from `.env.example` to `/etc/x402-firewall.env` (mode 600). Then run `systemctl enable --now x402-firewall` and check `/api/health`.
+
 ## Testing
 
 ```bash
@@ -143,7 +153,8 @@ sdk/           TypeScript SDK, React hooks, paid HTTP, CLI
 backend/       review agent and HTTP API
 frontend/      landing page at /, dashboard at /app, browser tests
 test/          contract, SDK, agent and API tests
-scripts/       deployment
+scripts/       contract deployment
+deploy/        systemd unit for the backend
 deployments/   recorded addresses
 docs/          architecture, paid HTTP, security
 ```

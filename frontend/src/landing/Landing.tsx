@@ -75,7 +75,7 @@ const FOOT: { title: string; links: [string, string][] }[] = [
   { title: 'Contracts', links: [['X402PaymentFirewall', `${EXPLORER_BASE}/address/${CONTRACTS.firewall}#code`], ['X402PolicyEngine', `${EXPLORER_BASE}/address/${CONTRACTS.policyEngine}#code`], ['Source', `${REPO}/tree/main/contracts`]] },
   { title: 'SDK', links: [['npm package', NPM], ['SDK guide', `${REPO}/blob/main/sdk/README.md`], ['Changelog', `${REPO}/blob/main/sdk/CHANGELOG.md`]] },
   { title: 'Docs', links: [['Architecture', `${REPO}/blob/main/docs/ARCHITECTURE.md`], ['Paid HTTP endpoints', `${REPO}/blob/main/docs/PAID_HTTP.md`], ['Security', `${REPO}/blob/main/docs/SECURITY.md`]] },
-  { title: 'Repository', links: [['GitHub', REPO], ['Issues', `${REPO}/issues`], ['Get test CRO', 'https://faucet.cronos.org']] },
+  { title: 'Repository', links: [['GitHub', REPO], ['Issues', `${REPO}/issues`], ['Get test CRO', 'https://faucet.cronos.com']] },
 ];
 
 const Go = ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) =>
