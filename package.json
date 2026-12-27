@@ -1,15 +1,12 @@
 {
   "name": "x402-intent-firewall",
-  "version": "1.0.0",
-  "description": "AI-Powered Pre-Execution Security Layer for Cronos EVM",
-  "main": "index.js",
+  "version": "2.0.0",
+  "description": "On-chain spending limits for agents paying in CRO",
   "scripts": {
-    "compile": "hardhat compile",
+    "build": "hardhat compile && npm run build -w sdk && npm run build -w backend",
+    "test": "npm run build -w sdk && hardhat test",
     "deploy:testnet": "hardhat run scripts/deploy.ts --network cronos-testnet",
-    "deploy:mainnet": "hardhat run scripts/deploy.ts --network cronos-mainnet",
-    "verify": "hardhat verify",
-    "test": "hardhat test",
-    "clean": "hardhat clean"
+    "dev:frontend": "npm --prefix frontend run dev"
   },
   "keywords": [
     "x402",
@@ -21,11 +18,18 @@
     "intent",
     "security"
   ],
-  "author": "",
   "license": "MIT",
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^4.0.0",
     "dotenv": "^16.3.1",
-    "hardhat": "^2.19.0"
-  }
+    "hardhat": "^2.19.0",
+    "typescript": "~5.6.3",
+    "ethers": "^6.16.0",
+    "express": "^4.21.2"
+  },
+  "private": true,
+  "workspaces": [
+    "sdk",
+    "backend"
+  ]
 }

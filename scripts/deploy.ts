@@ -1,121 +1,42 @@
-/**
- * x402 Payment Firewall - Deployment Script
- * 
- * Deploys to Cronos EVM (Testnet or Mainnet)
- * 
- * Usage:
- *   npx hardhat run scripts/deploy.ts --network cronos-testnet
- *   npx hardhat run scripts/deploy.ts --network cronos-mainnet
- */
+import { mkdirSync, writeFileSync } from "fs";
+import { ethers, network, run } from "hardhat";
 
-import { ethers } from "hardhat";
-
+/** Deploys both contracts, connects them, sets the limits, reads everything back and records the addresses. */
 async function main() {
-  console.log("╔════════════════════════════════════════════════════════════════╗");
-  console.log("║       x402 Payment Firewall - Cronos Deployment                ║");
-  console.log("╚════════════════════════════════════════════════════════════════╝\n");
-
   const [deployer] = await ethers.getSigners();
-  const network = await ethers.provider.getNetwork();
-  const balance = await ethers.provider.getBalance(deployer.address);
-  
-  console.log("Deployment Configuration:");
-  console.log("  Deployer:", deployer.address);
-  console.log("  Network:", network.chainId === 338n ? "Cronos Testnet" : network.chainId === 25n ? "Cronos Mainnet" : `Chain ${network.chainId}`);
-  console.log("  Chain ID:", network.chainId.toString());
-  console.log("  Balance:", ethers.formatEther(balance), "CRO");
-  console.log("");
+  if (!deployer) throw new Error("Set PRIVATE_KEY in .env to a funded account");
+  const { MAX_PAYMENT_CRO = "10000", DAILY_LIMIT_CRO = "50000", INTENT_THRESHOLD_CRO = "0", AGENT_ADDRESS, CRONOSCAN_API_KEY } = process.env;
+  console.log(`${network.name}: ${deployer.address}, ${ethers.formatEther(await ethers.provider.getBalance(deployer.address))} CRO`);
 
-  if (balance === 0n) {
-    console.error("ERROR: Deployer has no CRO for gas!");
-    console.log("Get testnet CRO from: https://cronos.org/faucet");
-    process.exit(1);
+  const engine = await ethers.deployContract("X402PolicyEngine");
+  await engine.waitForDeployment();
+  const firewall = await ethers.deployContract("X402PaymentFirewall", [engine.target]);
+  await firewall.waitForDeployment();
+
+  const [max, daily, threshold] = [MAX_PAYMENT_CRO, DAILY_LIMIT_CRO, INTENT_THRESHOLD_CRO].map((v) => ethers.parseEther(v));
+  await (await engine.setGlobalMaxPayment(max)).wait();
+  await (await engine.setGlobalDailyLimit(daily)).wait();
+  if (threshold > 0n) await (await firewall.setIntentThreshold(threshold)).wait();
+  if (AGENT_ADDRESS) await (await firewall.addAgent(AGENT_ADDRESS)).wait();
+  // last, so nothing can be paid before the limits are in place
+  await (await engine.setEnforcer(firewall.target, true)).wait();
+
+  const ok = (await engine.enforcers(firewall.target)) && (await firewall.policyEngine()) === engine.target
+    && (await engine.globalMaxPayment()) === max && (await engine.globalDailyLimit()) === daily && (await firewall.intentThreshold()) === threshold
+    && (!AGENT_ADDRESS || (await firewall.authorizedAgents(AGENT_ADDRESS)));
+  if (!ok) throw new Error("The deployed contracts do not read back as configured");
+
+  const receipt = await firewall.deploymentTransaction()!.wait();
+  const record = { version: 2, chainId: network.config.chainId, firewall: firewall.target, policyEngine: engine.target, deployer: deployer.address, block: receipt!.blockNumber };
+  mkdirSync("deployments", { recursive: true });
+  writeFileSync(`deployments/${network.name}.json`, JSON.stringify(record, null, 2) + "\n");
+  console.log(record);
+
+  if (CRONOSCAN_API_KEY && network.config.chainId !== 31337) {
+    await run("verify:verify", { address: engine.target }).catch((e) => console.warn("Verification failed:", e.message));
+    await run("verify:verify", { address: firewall.target, constructorArguments: [engine.target] }).catch((e) => console.warn("Verification failed:", e.message));
   }
-
-  // ========================================================================
-  // DEPLOY X402PolicyEngine
-  // ========================================================================
-  console.log("Step 1: Deploying X402PolicyEngine...");
-  
-  const PolicyEngine = await ethers.getContractFactory("X402PolicyEngine");
-  const policyEngine = await PolicyEngine.deploy();
-  await policyEngine.waitForDeployment();
-  
-  const policyEngineAddress = await policyEngine.getAddress();
-  console.log("✓ X402PolicyEngine deployed:", policyEngineAddress);
-
-  // ========================================================================
-  // DEPLOY X402ExecutionRouter
-  // ========================================================================
-  console.log("\nStep 2: Deploying X402ExecutionRouter...");
-  
-  const Router = await ethers.getContractFactory("X402ExecutionRouter");
-  const router = await Router.deploy(policyEngineAddress);
-  await router.waitForDeployment();
-  
-  const routerAddress = await router.getAddress();
-  console.log("✓ X402ExecutionRouter deployed:", routerAddress);
-
-  // ========================================================================
-  // CONFIGURE DEFAULT POLICIES
-  // ========================================================================
-  console.log("\nStep 3: Configuring default policies...");
-  
-  // Set reasonable defaults
-  const tx1 = await policyEngine.setGlobalMaxPayment(ethers.parseEther("10000")); // 10,000 CRO max per tx
-  await tx1.wait();
-  console.log("  ✓ Global max payment: 10,000 CRO");
-  
-  const tx2 = await policyEngine.setGlobalDailyLimit(ethers.parseEther("50000")); // 50,000 CRO daily limit
-  await tx2.wait();
-  console.log("  ✓ Global daily limit: 50,000 CRO");
-
-  // ========================================================================
-  // DEPLOYMENT SUMMARY
-  // ========================================================================
-  console.log("\n═══════════════════════════════════════════════════════════════════");
-  console.log("                    DEPLOYMENT COMPLETE                             ");
-  console.log("═══════════════════════════════════════════════════════════════════\n");
-  
-  console.log("Contract Addresses:");
-  console.log("  X402PolicyEngine:    ", policyEngineAddress);
-  console.log("  X402ExecutionRouter: ", routerAddress);
-  console.log("");
-  
-  console.log("Network:");
-  console.log("  Chain ID:", network.chainId.toString());
-  console.log("  Name:", network.chainId === 338n ? "Cronos Testnet" : network.chainId === 25n ? "Cronos Mainnet" : "Unknown");
-  console.log("");
-
-  const explorerBase = network.chainId === 338n 
-    ? "https://cronos.org/explorer/testnet3" 
-    : "https://cronos.org/explorer";
-  
-  console.log("Verify on Explorer:");
-  console.log(`  PolicyEngine: ${explorerBase}/address/${policyEngineAddress}`);
-  console.log(`  Router:       ${explorerBase}/address/${routerAddress}`);
-  console.log("");
-
-  console.log("Environment Variables (add to .env):");
-  console.log(`  POLICY_ENGINE_ADDRESS=${policyEngineAddress}`);
-  console.log(`  ROUTER_ADDRESS=${routerAddress}`);
-  console.log("");
-
-  // Return addresses for programmatic use
-  return {
-    policyEngine: policyEngineAddress,
-    router: routerAddress,
-    chainId: network.chainId.toString(),
-  };
+  if (network.name === "cronos-testnet") console.log("Now put these addresses in sdk/index.ts and frontend/src/hooks/useContracts.ts. npm test fails until they match.");
 }
 
-main()
-  .then((result) => {
-    console.log("Deployment successful!");
-    console.log(JSON.stringify(result, null, 2));
-    process.exit(0);
-  })
-  .catch((error) => {
-    console.error("Deployment failed:", error);
-    process.exit(1);
-  });
+main().catch((error) => { console.error(error); process.exitCode = 1; });
