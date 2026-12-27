@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
+import "./Ownable2Step.sol";
 import "./X402PolicyEngine.sol";
 
 /**
  * @title X402PaymentFirewall
- * @notice Complete x402 Payment Firewall with Intent Registration + Policy Enforcement
- * @dev Combines IntentRegistry + ExecutionRouter into single secure contract
- * 
- * HACKATHON HIGHLIGHT: This is the CORE INNOVATION
- * - Payments MUST be registered as intents before execution
- * - AI/Backend approves or rejects intents off-chain
- * - On-chain enforcement prevents bypass attempts
- * - Full audit trail with events
+ * @notice Forwards native CRO payments that pass the policy engine, and stops the rest.
+ * @dev Holds no funds between transactions: value is forwarded or returned in the call that brought it.
+ *
+ *      executePayment  reverts when a rule fails (the revert also undoes any log)
+ *      tryPayment      returns the money when a rule fails and records PaymentBlocked on-chain
+ *      executeIntent   pays an intent that an agent approved beforehand
  */
-contract X402PaymentFirewall {
-    
-    // ============================================================================
-    // TYPES
-    // ============================================================================
-    
+contract X402PaymentFirewall is Ownable2Step {
     enum IntentStatus { PENDING, APPROVED, REJECTED, EXECUTED, EXPIRED, CANCELLED }
-    
+
     struct PaymentIntent {
         bytes32 intentHash;
         address sender;
@@ -33,377 +27,253 @@ contract X402PaymentFirewall {
         string reason;
         uint256 createdAt;
     }
-    
-    // ============================================================================
-    // STATE
-    // ============================================================================
-    
+
+    uint256 public constant MAX_VALIDITY = 7 days;
+
     X402PolicyEngine public immutable policyEngine;
-    address public owner;
     bool public paused;
-    
-    // Intent storage
-    mapping(bytes32 => PaymentIntent) public intents;
-    mapping(address => bytes32[]) public senderIntents;
-    
-    // Authorized agents (can approve/reject intents)
+
+    mapping(bytes32 => PaymentIntent) internal intents;
+    mapping(address => bytes32[]) internal senderIntents;
     mapping(address => bool) public authorizedAgents;
 
-    
-    // Statistics
     uint256 public totalIntents;
     uint256 public totalApproved;
     uint256 public totalRejected;
     uint256 public totalExecuted;
     uint256 public totalBlocked;
     uint256 public totalVolume;
-    
-    // Rate limiting
+
     mapping(address => uint256) public lastPaymentTime;
-    uint256 public minPaymentInterval = 0; // seconds between payments (0 = disabled)
-    
-    // ============================================================================
-    // EVENTS
-    // ============================================================================
-    
-    event IntentRegistered(
-        bytes32 indexed intentHash,
-        address indexed sender,
-        address indexed recipient,
-        uint256 amount,
-        uint256 expiry
-    );
-    
-    event IntentApproved(
-        bytes32 indexed intentHash,
-        address indexed agent,
-        uint256 riskScore,
-        string reason
-    );
-    
-    event IntentRejected(
-        bytes32 indexed intentHash,
-        address indexed agent,
-        uint256 riskScore,
-        string reason
-    );
-    
-    event PaymentExecuted(
-        bytes32 indexed intentHash,
-        address indexed sender,
-        address indexed recipient,
-        uint256 amount,
-        uint256 timestamp
-    );
-    
-    event PaymentBlocked(
-        bytes32 indexed intentHash,
-        address indexed sender,
-        address indexed recipient,
-        uint256 amount,
-        string reason
-    );
-    
+    /// @notice Seconds a sender must wait between payments. Zero turns it off.
+    uint256 public minPaymentInterval;
+    /// @notice Direct payments above this need an approved intent. Zero turns it off.
+    uint256 public intentThreshold;
+
+    uint256 private entered = 1;
+
+    event IntentRegistered(bytes32 indexed intentHash, address indexed sender, address indexed recipient, uint256 amount, uint256 expiry);
+    event IntentApproved(bytes32 indexed intentHash, address indexed agent, uint256 riskScore, string reason);
+    event IntentRejected(bytes32 indexed intentHash, address indexed agent, uint256 riskScore, string reason);
+    event IntentCancelled(bytes32 indexed intentHash, address indexed sender);
+    event PaymentExecuted(bytes32 indexed intentHash, address indexed sender, address indexed recipient, uint256 amount, uint256 timestamp);
+    event PaymentBlocked(bytes32 indexed intentHash, address indexed sender, address indexed recipient, uint256 amount, string reason);
+    event AgentSet(address indexed agent, bool authorized);
+    event MinPaymentIntervalSet(uint256 interval);
+    event IntentThresholdSet(uint256 threshold);
     event EmergencyPause(address indexed by, uint256 timestamp);
     event EmergencyUnpause(address indexed by, uint256 timestamp);
 
-    
-    // ============================================================================
-    // MODIFIERS
-    // ============================================================================
-    
-    modifier onlyOwner() {
-        require(msg.sender == owner, "X402Firewall: not owner");
-        _;
-    }
-    
     modifier onlyAgent() {
-        require(authorizedAgents[msg.sender] || msg.sender == owner, "X402Firewall: not agent");
+        require(authorizedAgents[msg.sender], "X402Firewall: not agent");
         _;
-    }
-    
-    modifier whenNotPaused() {
-        require(!paused, "X402Firewall: paused");
-        _;
-    }
-    
-    // ============================================================================
-    // CONSTRUCTOR
-    // ============================================================================
-    
-    constructor(address _policyEngine) {
-        require(_policyEngine != address(0), "X402Firewall: invalid policy engine");
-        policyEngine = X402PolicyEngine(_policyEngine);
-        owner = msg.sender;
-        authorizedAgents[msg.sender] = true;
-    }
-    
-    // ============================================================================
-    // INTENT REGISTRATION (Step 1: User registers intent)
-    // ============================================================================
-    
-    /**
-     * @notice Register a payment intent for approval
-     * @param recipient Address to receive payment
-     * @param amount Amount in wei
-     * @param validFor How long the intent is valid (seconds)
-     * @return intentHash Unique identifier for this intent
-     */
-    function registerIntent(
-        address recipient,
-        uint256 amount,
-        uint256 validFor
-    ) external whenNotPaused returns (bytes32 intentHash) {
-        require(recipient != address(0), "X402Firewall: invalid recipient");
-        require(amount > 0, "X402Firewall: zero amount");
-        require(validFor > 0 && validFor <= 7 days, "X402Firewall: invalid validity");
-        
-        // Generate unique hash
-        intentHash = keccak256(abi.encodePacked(
-            msg.sender,
-            recipient,
-            amount,
-            block.timestamp,
-            totalIntents
-        ));
-        
-        require(intents[intentHash].createdAt == 0, "X402Firewall: intent exists");
-        
-        // Store intent
-        intents[intentHash] = PaymentIntent({
-            intentHash: intentHash,
-            sender: msg.sender,
-            recipient: recipient,
-            amount: amount,
-            expiry: block.timestamp + validFor,
-            status: IntentStatus.PENDING,
-            riskScore: 0,
-            reason: "",
-            createdAt: block.timestamp
-        });
-        
-        senderIntents[msg.sender].push(intentHash);
-        totalIntents++;
-        
-        emit IntentRegistered(intentHash, msg.sender, recipient, amount, block.timestamp + validFor);
-        
-        return intentHash;
     }
 
-    
-    // ============================================================================
-    // INTENT APPROVAL (Step 2: Agent approves/rejects)
-    // ============================================================================
-    
-    /**
-     * @notice Approve a payment intent (called by authorized agent)
-     * @param intentHash The intent to approve
-     * @param riskScore Risk score from AI evaluation (0-100)
-     * @param reason Explanation for the decision
-     */
-    function approveIntent(
-        bytes32 intentHash,
-        uint256 riskScore,
-        string calldata reason
-    ) external onlyAgent {
-        PaymentIntent storage intent = intents[intentHash];
-        require(intent.createdAt > 0, "X402Firewall: intent not found");
-        require(intent.status == IntentStatus.PENDING, "X402Firewall: not pending");
-        require(block.timestamp < intent.expiry, "X402Firewall: expired");
-        
-        intent.status = IntentStatus.APPROVED;
-        intent.riskScore = riskScore;
-        intent.reason = reason;
-        totalApproved++;
-        
-        emit IntentApproved(intentHash, msg.sender, riskScore, reason);
+    modifier nonReentrant() {
+        require(entered == 1, "X402Firewall: reentrant call");
+        entered = 2;
+        _;
+        entered = 1;
     }
-    
-    /**
-     * @notice Reject a payment intent (called by authorized agent)
-     */
-    function rejectIntent(
-        bytes32 intentHash,
-        uint256 riskScore,
-        string calldata reason
-    ) external onlyAgent {
-        PaymentIntent storage intent = intents[intentHash];
-        require(intent.createdAt > 0, "X402Firewall: intent not found");
-        require(intent.status == IntentStatus.PENDING, "X402Firewall: not pending");
-        
-        intent.status = IntentStatus.REJECTED;
-        intent.riskScore = riskScore;
-        intent.reason = reason;
-        totalRejected++;
-        
-        emit IntentRejected(intentHash, msg.sender, riskScore, reason);
+
+    constructor(address _policyEngine) {
+        require(_policyEngine.code.length > 0, "X402Firewall: invalid policy engine");
+        policyEngine = X402PolicyEngine(_policyEngine);
+        authorizedAgents[msg.sender] = true;
+        emit AgentSet(msg.sender, true);
     }
-    
-    // ============================================================================
-    // PAYMENT EXECUTION (Step 3: User executes approved intent)
-    // ============================================================================
-    
-    /**
-     * @notice Execute an approved payment intent
-     * @dev Requires: intent approved + policy check passes + correct value sent
-     * @param intentHash The approved intent to execute
-     */
-    function executeIntent(bytes32 intentHash) external payable whenNotPaused {
-        PaymentIntent storage intent = intents[intentHash];
-        
-        // Validate intent
-        require(intent.createdAt > 0, "X402Firewall: intent not found");
+
+    // ---- paying ----
+
+    /// @notice Pay `recipient` with the value sent. Reverts with the reason if any rule fails.
+    function executePayment(address recipient) external payable nonReentrant {
+        (bool ok, string memory reason) = _gate(msg.sender, recipient, msg.value, false);
+        if (ok) (ok, reason) = policyEngine.evaluate(msg.sender, recipient, msg.value);
+        _requireOk(ok, reason);
+        _settle(bytes32(0), recipient);
+    }
+
+    /// @notice Like executePayment, but a refused payment is refunded and logged instead of reverting.
+    /// @return executed False when the payment was refused and the money came back.
+    function tryPayment(address recipient) external payable nonReentrant returns (bool executed) {
+        (bool ok, string memory reason) = _gate(msg.sender, recipient, msg.value, false);
+        if (ok) (ok, reason) = policyEngine.evaluate(msg.sender, recipient, msg.value);
+        if (ok) {
+            _settle(bytes32(0), recipient);
+            return true;
+        }
+        totalBlocked++;
+        emit PaymentBlocked(bytes32(0), msg.sender, recipient, msg.value, reason);
+        _send(msg.sender, msg.value);
+    }
+
+    /// @notice Pay an approved intent. The policy rules are checked again at this moment.
+    function executeIntent(bytes32 intentHash) external payable nonReentrant {
+        PaymentIntent storage intent = _intent(intentHash);
         require(intent.sender == msg.sender, "X402Firewall: not intent sender");
         require(intent.status == IntentStatus.APPROVED, "X402Firewall: not approved");
         require(block.timestamp < intent.expiry, "X402Firewall: expired");
         require(msg.value == intent.amount, "X402Firewall: wrong amount");
-        
-        // Rate limiting check
-        if (minPaymentInterval > 0) {
-            require(
-                block.timestamp >= lastPaymentTime[msg.sender] + minPaymentInterval,
-                "X402Firewall: rate limited"
-            );
-        }
-        
-        // Policy check (double enforcement)
-        (bool allowed, string memory reason) = policyEngine.evaluate(
-            msg.sender,
-            intent.recipient,
-            msg.value
-        );
-        
-        if (!allowed) {
-            intent.status = IntentStatus.REJECTED;
-            totalBlocked++;
-            emit PaymentBlocked(intentHash, msg.sender, intent.recipient, msg.value, reason);
-            revert(string(abi.encodePacked("X402Firewall: ", reason)));
-        }
-        
-        // Execute transfer
+
+        address recipient = intent.recipient;
+        (bool ok, string memory reason) = _gate(msg.sender, recipient, msg.value, true);
+        if (ok) (ok, reason) = policyEngine.evaluate(msg.sender, recipient, msg.value);
+        _requireOk(ok, reason);
+
         intent.status = IntentStatus.EXECUTED;
-        lastPaymentTime[msg.sender] = block.timestamp;
-        totalExecuted++;
-        totalVolume += msg.value;
-        
-        (bool success, ) = payable(intent.recipient).call{value: msg.value}("");
-        require(success, "X402Firewall: transfer failed");
-        
-        emit PaymentExecuted(intentHash, msg.sender, intent.recipient, msg.value, block.timestamp);
+        _settle(intentHash, recipient);
     }
 
-    
-    // ============================================================================
-    // DIRECT EXECUTION (Bypass intent for trusted senders)
-    // ============================================================================
-    
-    /**
-     * @notice Execute payment directly (policy check only, no intent required)
-     * @dev For backwards compatibility and simple use cases
-     */
-    function executePayment(address recipient) external payable whenNotPaused {
-        require(recipient != address(0), "X402Firewall: invalid recipient");
-        require(msg.value > 0, "X402Firewall: zero amount");
-        
-        // Rate limiting
-        if (minPaymentInterval > 0) {
-            require(
-                block.timestamp >= lastPaymentTime[msg.sender] + minPaymentInterval,
-                "X402Firewall: rate limited"
-            );
-        }
-        
-        // Policy check
-        (bool allowed, string memory reason) = policyEngine.evaluate(
-            msg.sender,
-            recipient,
-            msg.value
-        );
-        
-        if (!allowed) {
-            totalBlocked++;
-            emit PaymentBlocked(bytes32(0), msg.sender, recipient, msg.value, reason);
-            revert(string(abi.encodePacked("X402Firewall: ", reason)));
-        }
-        
-        // Execute
-        lastPaymentTime[msg.sender] = block.timestamp;
-        totalExecuted++;
-        totalVolume += msg.value;
-        
-        (bool success, ) = payable(recipient).call{value: msg.value}("");
-        require(success, "X402Firewall: transfer failed");
-        
-        emit PaymentExecuted(bytes32(0), msg.sender, recipient, msg.value, block.timestamp);
+    /// @notice What executePayment would do right now, without sending anything.
+    function simulatePayment(address sender, address recipient, uint256 amount)
+        external
+        view
+        returns (bool allowed, string memory reason)
+    {
+        (allowed, reason) = _gate(sender, recipient, amount, false);
+        if (allowed) (allowed, reason) = policyEngine.evaluateView(sender, recipient, amount);
     }
-    
-    // ============================================================================
-    // VIEW FUNCTIONS
-    // ============================================================================
-    
-    function getIntent(bytes32 intentHash) external view returns (PaymentIntent memory) {
-        return intents[intentHash];
-    }
-    
-    function getSenderIntents(address sender) external view returns (bytes32[] memory) {
-        return senderIntents[sender];
-    }
-    
-    function getStats() external view returns (
-        uint256 _totalIntents,
-        uint256 _totalApproved,
-        uint256 _totalRejected,
-        uint256 _totalExecuted,
-        uint256 _totalBlocked,
-        uint256 _totalVolume
-    ) {
-        return (totalIntents, totalApproved, totalRejected, totalExecuted, totalBlocked, totalVolume);
-    }
-    
-    function simulatePayment(
-        address sender,
-        address recipient,
-        uint256 amount
-    ) external view returns (bool allowed, string memory reason) {
+
+    /// @dev The firewall's own rules, checked before the policy engine's.
+    function _gate(address sender, address recipient, uint256 amount, bool approved)
+        internal
+        view
+        returns (bool, string memory)
+    {
         if (paused) return (false, "Firewall paused");
         if (recipient == address(0)) return (false, "Invalid recipient");
         if (amount == 0) return (false, "Zero amount");
-        return policyEngine.evaluateView(sender, recipient, amount);
+        if (!approved && intentThreshold > 0 && amount > intentThreshold) return (false, "Approved intent required");
+        if (minPaymentInterval > 0 && block.timestamp < lastPaymentTime[sender] + minPaymentInterval) {
+            return (false, "Rate limited");
+        }
+        return (true, "");
     }
-    
-    // ============================================================================
-    // ADMIN FUNCTIONS
-    // ============================================================================
-    
+
+    function _requireOk(bool ok, string memory reason) internal pure {
+        if (!ok) revert(string.concat("X402Firewall: ", reason));
+    }
+
+    function _settle(bytes32 intentHash, address recipient) internal {
+        lastPaymentTime[msg.sender] = block.timestamp;
+        totalExecuted++;
+        totalVolume += msg.value;
+        emit PaymentExecuted(intentHash, msg.sender, recipient, msg.value, block.timestamp);
+        _send(recipient, msg.value);
+    }
+
+    function _send(address to, uint256 amount) internal {
+        (bool success, ) = payable(to).call{value: amount}("");
+        require(success, "X402Firewall: transfer failed");
+    }
+
+    // ---- intents ----
+
+    /// @notice Announce a payment so an agent can review it before any money moves.
+    function registerIntent(address recipient, uint256 amount, uint256 validFor) external returns (bytes32 intentHash) {
+        require(!paused, "X402Firewall: Firewall paused");
+        require(recipient != address(0), "X402Firewall: Invalid recipient");
+        require(amount > 0, "X402Firewall: Zero amount");
+        require(validFor > 0 && validFor <= MAX_VALIDITY, "X402Firewall: invalid validity");
+
+        // totalIntents makes every hash unique
+        intentHash = keccak256(abi.encode(block.chainid, address(this), msg.sender, recipient, amount, totalIntents++));
+        uint256 expiry = block.timestamp + validFor;
+        intents[intentHash] = PaymentIntent(
+            intentHash, msg.sender, recipient, amount, expiry, IntentStatus.PENDING, 0, "", block.timestamp
+        );
+        senderIntents[msg.sender].push(intentHash);
+        emit IntentRegistered(intentHash, msg.sender, recipient, amount, expiry);
+    }
+
+    function approveIntent(bytes32 intentHash, uint256 riskScore, string calldata reason) external onlyAgent {
+        PaymentIntent storage intent = _intent(intentHash);
+        require(intent.status == IntentStatus.PENDING, "X402Firewall: not pending");
+        require(block.timestamp < intent.expiry, "X402Firewall: expired");
+        _decide(intent, IntentStatus.APPROVED, riskScore, reason);
+        totalApproved++;
+        emit IntentApproved(intentHash, msg.sender, riskScore, reason);
+    }
+
+    /// @notice Refuse an intent. Also withdraws an approval that has not been spent yet.
+    function rejectIntent(bytes32 intentHash, uint256 riskScore, string calldata reason) external onlyAgent {
+        PaymentIntent storage intent = _intent(intentHash);
+        require(_open(intent), "X402Firewall: not open");
+        _decide(intent, IntentStatus.REJECTED, riskScore, reason);
+        totalRejected++;
+        emit IntentRejected(intentHash, msg.sender, riskScore, reason);
+    }
+
+    function cancelIntent(bytes32 intentHash) external {
+        PaymentIntent storage intent = _intent(intentHash);
+        require(intent.sender == msg.sender, "X402Firewall: not intent sender");
+        require(_open(intent), "X402Firewall: not open");
+        intent.status = IntentStatus.CANCELLED;
+        emit IntentCancelled(intentHash, msg.sender);
+    }
+
+    function _decide(PaymentIntent storage intent, IntentStatus status, uint256 riskScore, string calldata reason) internal {
+        require(riskScore <= 100, "X402Firewall: invalid risk score");
+        intent.status = status;
+        intent.riskScore = riskScore;
+        intent.reason = reason;
+    }
+
+    function _open(PaymentIntent storage intent) internal view returns (bool) {
+        return intent.status == IntentStatus.PENDING || intent.status == IntentStatus.APPROVED;
+    }
+
+    function _intent(bytes32 intentHash) internal view returns (PaymentIntent storage intent) {
+        intent = intents[intentHash];
+        require(intent.createdAt > 0, "X402Firewall: intent not found");
+    }
+
+    /// @notice An intent as it stands now. An open intent past its expiry reads as EXPIRED.
+    function getIntent(bytes32 intentHash) external view returns (PaymentIntent memory intent) {
+        intent = intents[intentHash];
+        if (
+            intent.createdAt > 0 && block.timestamp >= intent.expiry
+                && (intent.status == IntentStatus.PENDING || intent.status == IntentStatus.APPROVED)
+        ) intent.status = IntentStatus.EXPIRED;
+    }
+
+    function getSenderIntents(address sender) external view returns (bytes32[] memory) {
+        return senderIntents[sender];
+    }
+
+    function getStats() external view returns (uint256, uint256, uint256, uint256, uint256, uint256) {
+        return (totalIntents, totalApproved, totalRejected, totalExecuted, totalBlocked, totalVolume);
+    }
+
+    // ---- owner ----
+
     function addAgent(address agent) external onlyOwner {
         authorizedAgents[agent] = true;
+        emit AgentSet(agent, true);
     }
-    
+
     function removeAgent(address agent) external onlyOwner {
         authorizedAgents[agent] = false;
+        emit AgentSet(agent, false);
     }
-    
+
     function setMinPaymentInterval(uint256 interval) external onlyOwner {
         minPaymentInterval = interval;
+        emit MinPaymentIntervalSet(interval);
     }
-    
+
+    function setIntentThreshold(uint256 threshold) external onlyOwner {
+        intentThreshold = threshold;
+        emit IntentThresholdSet(threshold);
+    }
+
     function pause() external onlyOwner {
         paused = true;
         emit EmergencyPause(msg.sender, block.timestamp);
     }
-    
+
     function unpause() external onlyOwner {
         paused = false;
         emit EmergencyUnpause(msg.sender, block.timestamp);
-    }
-    
-    function transferOwnership(address newOwner) external onlyOwner {
-        require(newOwner != address(0), "Invalid owner");
-        owner = newOwner;
-    }
-    
-    // Reject direct transfers
-    receive() external payable {
-        revert("X402Firewall: use executePayment()");
     }
 }

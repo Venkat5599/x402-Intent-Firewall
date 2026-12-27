@@ -4,7 +4,7 @@ import * as dotenv from "dotenv";
 
 dotenv.config();
 
-const PRIVATE_KEY = process.env.PRIVATE_KEY || "0x0000000000000000000000000000000000000000000000000000000000000001";
+const PRIVATE_KEY = process.env.PRIVATE_KEY || "";
 
 const config: HardhatUserConfig = {
   solidity: {
@@ -18,23 +18,25 @@ const config: HardhatUserConfig = {
   },
   networks: {
     hardhat: {
-      chainId: 31337,
+      // the browser tests run a local chain that calls itself Cronos testnet
+      chainId: Number(process.env.HARDHAT_CHAIN_ID || 31337),
     },
+    localhost: { url: process.env.LOCAL_RPC || "http://127.0.0.1:8545" },
     "cronos-testnet": {
       url: process.env.CRONOS_TESTNET_RPC || "https://evm-t3.cronos.org",
       chainId: 338,
-      accounts: [PRIVATE_KEY],
+      accounts: PRIVATE_KEY ? [PRIVATE_KEY] : [],
     },
     "cronos-mainnet": {
       url: process.env.CRONOS_MAINNET_RPC || "https://evm.cronos.org",
       chainId: 25,
-      accounts: [PRIVATE_KEY],
+      accounts: PRIVATE_KEY ? [PRIVATE_KEY] : [],
     },
   },
   etherscan: {
     apiKey: {
-      "cronos-testnet": "U5k1wkNBMejEA6Wf0Fs2yaGwuwlUKno7",
-      "cronos-mainnet": "U5k1wkNBMejEA6Wf0Fs2yaGwuwlUKno7",
+      "cronos-testnet": process.env.CRONOSCAN_API_KEY || "",
+      "cronos-mainnet": process.env.CRONOSCAN_API_KEY || "",
     },
     customChains: [
       {
