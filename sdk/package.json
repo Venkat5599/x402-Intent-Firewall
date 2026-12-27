@@ -1,7 +1,7 @@
 {
   "name": "@venkat5599/x402-firewall-sdk",
-  "version": "1.1.0",
-  "description": "x402 Payment Firewall SDK - On-chain security for autonomous agent payments on Cronos",
+  "version": "2.0.0",
+  "description": "On-chain spending limits for agents paying in CRO, with paid HTTP endpoints (402)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
@@ -23,13 +23,17 @@
     "./errors": {
       "types": "./dist/errors.d.ts",
       "default": "./dist/errors.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "default": "./dist/http.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "rm -rf dist && tsc",
     "prepublishOnly": "npm run build",
     "cli": "node dist/cli.js"
   },
@@ -47,22 +51,21 @@
     "typescript",
     "cli"
   ],
-  "author": "x402 Hackathon Team",
+  "author": "Venkat5599",
   "license": "MIT",
   "homepage": "https://github.com/Venkat5599/x402-Intent-Firewall#readme",
   "bugs": {
     "url": "https://github.com/Venkat5599/x402-Intent-Firewall/issues"
   },
-  "dependencies": {
-    "ethers": "^6.16.0"
-  },
   "devDependencies": {
-    "typescript": "^5.0.0",
-    "@types/react": "^18.0.0"
+    "typescript": "~5.6.3",
+    "@types/react": "^18.0.0",
+    "ethers": "^6.16.0",
+    "@types/node": "^20.10.0"
   },
   "peerDependencies": {
     "ethers": "^6.0.0",
-    "react": "^18.0.0"
+    "react": ">=18.0.0"
   },
   "peerDependenciesMeta": {
     "react": {

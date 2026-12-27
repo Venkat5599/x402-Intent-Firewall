@@ -5,6 +5,30 @@ All notable changes to @venkat5599/x402-firewall-sdk will be documented in this 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - Unreleased
+
+### Added
+- `/http`: `requirePayment` and `payingFetch` for paid HTTP endpoints
+- `tryPay`, `cancelIntent`, `getSenderIntents`, `removeAgent`, `setIntentThreshold`, `setMaxPayment`, `setDailyLimit`, `onIntentRejected`
+- CLI commands `try-pay`, `register`, `execute` and `cancel`
+
+### Changed (breaking)
+- A failed payment is `{ success: false, code, reason, txHash? }`. `error` and `revertReason` are gone.
+- One `FirewallError` with a `code` replaces the separate error classes, which matched messages the contracts never sent.
+- `estimatePaymentCost` returns `gasCost` and `total`. `estimateIntentCost` is gone.
+- `getIntent` throws on a network error instead of returning null.
+- Each `on...` method returns its own unsubscribe function. `removeAllListeners` is gone.
+- `ethers` is a peer dependency only.
+
+### Removed
+- `X402ProtectedPaymentHandler`: it approved its own intents. Use `/http`.
+- `batchGetIntents`
+
+### Fixed
+- Refusals are caught by gas estimation, so they no longer cost gas
+- `simulate` and `intent` in the CLI no longer ask for a private key
+- `batchPay` adds amounts exactly instead of as floating point
+
 ## [1.1.0] - 2025-03-04
 
 ### Added - React Hooks

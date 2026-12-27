@@ -1,197 +1,64 @@
 #!/usr/bin/env node
-
-/**
- * x402 Payment Firewall CLI
- * 
- * Usage:
- *   npx x402-firewall pay <recipient> <amount>
- *   npx x402-firewall simulate <sender> <recipient> <amount>
- *   npx x402-firewall stats
- *   npx x402-firewall intent <intentHash>
- */
-
-import { X402Firewall } from './index';
 import { JsonRpcProvider, Wallet } from 'ethers';
+import { CRONOS_MAINNET, CRONOS_TESTNET, IntentStatus, X402Firewall, parseFirewallError, type Network, type PaymentResult } from './index';
 
-const COMMANDS = {
-  pay: 'Execute a payment',
-  simulate: 'Simulate a payment',
-  stats: 'Get firewall statistics',
-  intent: 'Get intent details',
-  policy: 'Get policy state',
-  help: 'Show help',
-};
+const HELP = `x402-firewall <command>
 
-async function main() {
-  const args = process.argv.slice(2);
-  const command = args[0];
+  simulate <sender> <recipient> <amount>   check a payment (free, no key)
+  stats                                    contract totals
+  policy                                   limits in force
+  intent <hash>                            one intent
+  pay <recipient> <amount>                 pay; a refusal is caught before sending
+  try-pay <recipient> <amount>             pay; a refusal is refunded and logged on-chain
+  register <recipient> <amount> [seconds]  announce a payment for review
+  execute <hash>                           pay an approved intent
+  cancel <hash>                            withdraw your own intent
 
-  if (!command || command === 'help') {
-    showHelp();
-    return;
-  }
+Amounts are in CRO. Environment:
+  PRIVATE_KEY             needed by every command from "pay" down
+  NETWORK                 testnet (default) or mainnet
+  RPC_URL, FIREWALL_ADDRESS, POLICY_ENGINE_ADDRESS   use another node or deployment`;
 
-  // Load environment variables
-  const privateKey = process.env.PRIVATE_KEY;
-  const rpcUrl = process.env.RPC_URL || 'https://evm-t3.cronos.org';
-  const network = (process.env.NETWORK || 'testnet') as 'testnet' | 'mainnet';
+const print = (o: object) => { for (const [k, v] of Object.entries(o)) console.log(`${k.padEnd(18)} ${v}`); };
 
-  if (!privateKey && command !== 'stats' && command !== 'policy') {
-    console.error('❌ Error: PRIVATE_KEY environment variable required');
-    console.log('Set it with: export PRIVATE_KEY=your_private_key');
-    process.exit(1);
-  }
+function report(result: PaymentResult) {
+  print(result);
+  if (!result.success) process.exitCode = 1;
+}
 
-  const provider = new JsonRpcProvider(rpcUrl);
-  const wallet = privateKey ? new Wallet(privateKey, provider) : null;
-  const firewall = new X402Firewall(wallet || provider, { network });
+async function main([command, ...args]: string[]) {
+  if (!command || command === 'help' || command === '--help') return console.log(HELP);
+  const need = (n: number) => { if (args.length < n) throw new Error(`Missing arguments for "${command}". Run x402-firewall help.`); };
+  const network = (process.env.NETWORK ?? 'testnet') as Network;
+  if (network !== 'testnet' && network !== 'mainnet') throw new Error('NETWORK must be testnet or mainnet');
+  const provider = new JsonRpcProvider(process.env.RPC_URL ?? (network === 'mainnet' ? CRONOS_MAINNET : CRONOS_TESTNET).rpc, undefined, { batchMaxCount: 1 });
+  const options = { network, firewallAddress: process.env.FIREWALL_ADDRESS, policyEngineAddress: process.env.POLICY_ENGINE_ADDRESS };
+  const reader = () => new X402Firewall(provider, options);
+  const writer = () => {
+    if (!process.env.PRIVATE_KEY) throw new Error(`"${command}" needs PRIVATE_KEY`);
+    return new X402Firewall(new Wallet(process.env.PRIVATE_KEY, provider), options);
+  };
 
-  try {
-    switch (command) {
-      case 'pay':
-        await handlePay(firewall, args);
-        break;
-      case 'simulate':
-        await handleSimulate(firewall, args);
-        break;
-      case 'stats':
-        await handleStats(firewall);
-        break;
-      case 'intent':
-        await handleIntent(firewall, args);
-        break;
-      case 'policy':
-        await handlePolicy(firewall);
-        break;
-      default:
-        console.error(`❌ Unknown command: ${command}`);
-        showHelp();
-        process.exit(1);
+  switch (command) {
+    case 'simulate': need(3); return print(await reader().simulate(args[0], args[1], args[2]));
+    case 'stats': return print(await reader().getStats());
+    case 'policy': return print(await reader().getPolicyState());
+    case 'intent': {
+      need(1);
+      const intent = await reader().getIntent(args[0]);
+      if (!intent) throw new Error('Intent not found');
+      return print({ ...intent, status: IntentStatus[intent.status], expiry: new Date(intent.expiry * 1000).toISOString(), createdAt: new Date(intent.createdAt * 1000).toISOString() });
     }
-  } catch (error) {
-    console.error('❌ Error:', (error as Error).message);
-    process.exit(1);
+    case 'pay': need(2); return report(await writer().pay(args[0], args[1]));
+    case 'try-pay': need(2); return report(await writer().tryPay(args[0], args[1]));
+    case 'register': need(2); return print({ hash: (await writer().registerIntent(args[0], args[1], args[2] ? Number(args[2]) : undefined)).hash });
+    case 'execute': need(1); return report(await writer().executeIntent(args[0]));
+    case 'cancel': need(1); return print({ txHash: (await writer().cancelIntent(args[0])).hash });
+    default: throw new Error(`Unknown command "${command}". Run x402-firewall help.`);
   }
 }
 
-async function handlePay(firewall: X402Firewall, args: string[]) {
-  const recipient = args[1];
-  const amount = args[2];
-
-  if (!recipient || !amount) {
-    console.error('Usage: x402-firewall pay <recipient> <amount>');
-    process.exit(1);
-  }
-
-  console.log(`💸 Sending ${amount} CRO to ${recipient}...`);
-  
-  const result = await firewall.pay(recipient, amount);
-
-  if (result.success) {
-    console.log('✅ Payment successful!');
-    console.log(`   TX: ${result.txHash}`);
-    console.log(`   Gas: ${result.gasUsed}`);
-  } else {
-    console.log('❌ Payment blocked');
-    console.log(`   Reason: ${result.revertReason || result.error}`);
-  }
-}
-
-async function handleSimulate(firewall: X402Firewall, args: string[]) {
-  const sender = args[1];
-  const recipient = args[2];
-  const amount = args[3];
-
-  if (!sender || !recipient || !amount) {
-    console.error('Usage: x402-firewall simulate <sender> <recipient> <amount>');
-    process.exit(1);
-  }
-
-  console.log(`🔍 Simulating payment of ${amount} CRO...`);
-  
-  const result = await firewall.simulate(sender, recipient, amount);
-
-  if (result.allowed) {
-    console.log('✅ Payment would succeed');
-  } else {
-    console.log('❌ Payment would be blocked');
-    console.log(`   Reason: ${result.reason}`);
-  }
-}
-
-async function handleStats(firewall: X402Firewall) {
-  console.log('📊 Fetching firewall statistics...\n');
-  
-  const stats = await firewall.getStats();
-
-  console.log('Firewall Statistics:');
-  console.log(`  Total Intents:    ${stats.totalIntents}`);
-  console.log(`  Approved:         ${stats.totalApproved}`);
-  console.log(`  Rejected:         ${stats.totalRejected}`);
-  console.log(`  Executed:         ${stats.totalExecuted}`);
-  console.log(`  Blocked:          ${stats.totalBlocked}`);
-  console.log(`  Total Volume:     ${stats.totalVolume} CRO`);
-}
-
-async function handleIntent(firewall: X402Firewall, args: string[]) {
-  const intentHash = args[1];
-
-  if (!intentHash) {
-    console.error('Usage: x402-firewall intent <intentHash>');
-    process.exit(1);
-  }
-
-  console.log(`🔍 Fetching intent ${intentHash}...\n`);
-  
-  const intent = await firewall.getIntent(intentHash);
-
-  if (!intent) {
-    console.log('❌ Intent not found');
-    return;
-  }
-
-  console.log('Intent Details:');
-  console.log(`  Hash:       ${intent.intentHash}`);
-  console.log(`  Sender:     ${intent.sender}`);
-  console.log(`  Recipient:  ${intent.recipient}`);
-  console.log(`  Amount:     ${intent.amount} CRO`);
-  console.log(`  Status:     ${getStatusName(intent.status)}`);
-  console.log(`  Risk Score: ${intent.riskScore}`);
-  console.log(`  Reason:     ${intent.reason}`);
-  console.log(`  Expiry:     ${new Date(intent.expiry * 1000).toISOString()}`);
-}
-
-async function handlePolicy(firewall: X402Firewall) {
-  console.log('📋 Fetching policy state...\n');
-  
-  const policy = await firewall.getPolicyState();
-
-  console.log('Policy Configuration:');
-  console.log(`  Max Payment:      ${policy.maxPayment} CRO`);
-  console.log(`  Daily Limit:      ${policy.dailyLimit} CRO`);
-  console.log(`  Whitelist Mode:   ${policy.whitelistEnabled ? 'Enabled' : 'Disabled'}`);
-}
-
-function getStatusName(status: number): string {
-  const names = ['Pending', 'Approved', 'Rejected', 'Executed', 'Expired', 'Cancelled'];
-  return names[status] || 'Unknown';
-}
-
-function showHelp() {
-  console.log('x402 Payment Firewall CLI\n');
-  console.log('Commands:');
-  Object.entries(COMMANDS).forEach(([cmd, desc]) => {
-    console.log(`  ${cmd.padEnd(12)} ${desc}`);
-  });
-  console.log('\nExamples:');
-  console.log('  x402-firewall pay 0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb 100');
-  console.log('  x402-firewall simulate 0x... 0x... 100');
-  console.log('  x402-firewall stats');
-  console.log('  x402-firewall intent 0x...');
-  console.log('\nEnvironment Variables:');
-  console.log('  PRIVATE_KEY  Your wallet private key (required for transactions)');
-  console.log('  RPC_URL      Cronos RPC URL (default: testnet)');
-  console.log('  NETWORK      testnet or mainnet (default: testnet)');
-}
-
-main().catch(console.error);
+main(process.argv.slice(2)).catch((error) => {
+  console.error(parseFirewallError(error).reason);
+  process.exitCode = 1;
+});

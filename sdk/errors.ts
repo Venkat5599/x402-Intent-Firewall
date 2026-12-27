@@ -1,148 +1,46 @@
-/**
- * Custom error types for x402 Payment Firewall
- */
+/** Why a payment or call was refused, as a stable code. `reason` keeps the contract's own words. */
+export type FirewallErrorCode =
+  | 'PAUSED' | 'INVALID_RECIPIENT' | 'ZERO_AMOUNT' | 'INTENT_REQUIRED' | 'RATE_LIMITED'
+  | 'SENDER_BLOCKED' | 'RECIPIENT_BLACKLISTED' | 'RECIPIENT_NOT_WHITELISTED' | 'RECIPIENT_NOT_ALLOWED'
+  | 'EXCEEDS_MAX' | 'EXCEEDS_RECIPIENT_MAX' | 'DAILY_LIMIT'
+  | 'INTENT_NOT_FOUND' | 'INTENT_NOT_APPROVED' | 'INTENT_EXPIRED' | 'UNAUTHORIZED'
+  | 'INSUFFICIENT_FUNDS' | 'REJECTED_IN_WALLET' | 'UNKNOWN';
+
+const REASONS: [RegExp, FirewallErrorCode][] = [
+  [/paused/i, 'PAUSED'],
+  [/invalid recipient/i, 'INVALID_RECIPIENT'],
+  [/zero amount/i, 'ZERO_AMOUNT'],
+  [/approved intent required/i, 'INTENT_REQUIRED'],
+  [/rate limited/i, 'RATE_LIMITED'],
+  [/sender is blocked/i, 'SENDER_BLOCKED'],
+  [/blacklisted/i, 'RECIPIENT_BLACKLISTED'],
+  [/not whitelisted/i, 'RECIPIENT_NOT_WHITELISTED'],
+  [/not allowed for sender/i, 'RECIPIENT_NOT_ALLOWED'],
+  [/exceeds maximum/i, 'EXCEEDS_MAX'],
+  [/exceeds recipient limit/i, 'EXCEEDS_RECIPIENT_MAX'],
+  [/daily limit exceeded/i, 'DAILY_LIMIT'],
+  [/intent not found/i, 'INTENT_NOT_FOUND'],
+  [/not approved/i, 'INTENT_NOT_APPROVED'],
+  [/expired/i, 'INTENT_EXPIRED'],
+  [/not (owner|agent|intent sender)/i, 'UNAUTHORIZED'],
+];
 
 export class FirewallError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(public readonly code: FirewallErrorCode, public readonly reason: string, options?: { cause?: unknown }) {
+    super(reason);
     this.name = 'FirewallError';
+    if (options) (this as { cause?: unknown }).cause = options.cause;
   }
 }
 
-export class ExceedsLimitError extends FirewallError {
-  constructor(
-    public amount: string,
-    public limit: string,
-    public limitType: 'transaction' | 'daily'
-  ) {
-    super(`Payment of ${amount} CRO exceeds ${limitType} limit of ${limit} CRO`);
-    this.name = 'ExceedsLimitError';
-  }
-}
-
-export class BlacklistedError extends FirewallError {
-  constructor(
-    public address: string,
-    public type: 'sender' | 'recipient'
-  ) {
-    super(`${type} address ${address} is blacklisted`);
-    this.name = 'BlacklistedError';
-  }
-}
-
-export class NotWhitelistedError extends FirewallError {
-  constructor(public recipient: string) {
-    super(`Recipient ${recipient} is not whitelisted`);
-    this.name = 'NotWhitelistedError';
-  }
-}
-
-export class RateLimitError extends FirewallError {
-  constructor(
-    public waitTime: number
-  ) {
-    super(`Rate limit exceeded. Wait ${waitTime} seconds before next payment`);
-    this.name = 'RateLimitError';
-  }
-}
-
-export class PausedError extends FirewallError {
-  constructor() {
-    super('Firewall is paused. No payments can be executed.');
-    this.name = 'PausedError';
-  }
-}
-
-export class IntentNotFoundError extends FirewallError {
-  constructor(public intentHash: string) {
-    super(`Intent ${intentHash} not found`);
-    this.name = 'IntentNotFoundError';
-  }
-}
-
-export class IntentExpiredError extends FirewallError {
-  constructor(public intentHash: string, public expiry: number) {
-    super(`Intent ${intentHash} expired at ${new Date(expiry * 1000).toISOString()}`);
-    this.name = 'IntentExpiredError';
-  }
-}
-
-export class UnauthorizedError extends FirewallError {
-  constructor(action: string) {
-    super(`Unauthorized to perform action: ${action}`);
-    this.name = 'UnauthorizedError';
-  }
-}
-
-export class InsufficientBalanceError extends FirewallError {
-  constructor(
-    public required: string,
-    public available: string
-  ) {
-    super(`Insufficient balance. Required: ${required} CRO, Available: ${available} CRO`);
-    this.name = 'InsufficientBalanceError';
-  }
-}
-
-/**
- * Parse contract revert reason into specific error type
- */
-export function parseFirewallError(error: Error): FirewallError {
-  const message = error.message;
-
-  // Exceeds max payment limit
-  if (message.includes('Exceeds max payment limit')) {
-    const match = message.match(/(\d+\.?\d*)/g);
-    if (match && match.length >= 2) {
-      return new ExceedsLimitError(match[0], match[1], 'transaction');
-    }
-  }
-
-  // Daily limit exceeded
-  if (message.includes('Daily limit exceeded')) {
-    return new ExceedsLimitError('unknown', 'unknown', 'daily');
-  }
-
-  // Sender blocked
-  if (message.includes('Sender blocked')) {
-    return new BlacklistedError('unknown', 'sender');
-  }
-
-  // Recipient blacklisted
-  if (message.includes('Recipient blacklisted')) {
-    return new BlacklistedError('unknown', 'recipient');
-  }
-
-  // Not whitelisted
-  if (message.includes('Recipient not whitelisted')) {
-    return new NotWhitelistedError('unknown');
-  }
-
-  // Rate limit
-  if (message.includes('Rate limit')) {
-    return new RateLimitError(0);
-  }
-
-  // Paused
-  if (message.includes('Pausable: paused') || message.includes('Contract is paused')) {
-    return new PausedError();
-  }
-
-  // Intent expired
-  if (message.includes('Intent expired')) {
-    return new IntentExpiredError('unknown', 0);
-  }
-
-  // Unauthorized
-  if (message.includes('Ownable: caller is not the owner') || message.includes('Not authorized')) {
-    return new UnauthorizedError('unknown');
-  }
-
-  // Insufficient balance
-  if (message.includes('insufficient funds')) {
-    return new InsufficientBalanceError('unknown', 'unknown');
-  }
-
-  // Generic firewall error
-  return new FirewallError(message);
+/** Turn anything ethers throws, or a bare contract reason, into a FirewallError. */
+export function parseFirewallError(error: unknown): FirewallError {
+  if (error instanceof FirewallError) return error;
+  const e = (typeof error === 'string' ? { reason: error } : error ?? {}) as { code?: string | number; reason?: string | null; shortMessage?: string; message?: string };
+  if (e.code === 'ACTION_REJECTED' || e.code === 4001) return new FirewallError('REJECTED_IN_WALLET', 'Rejected in the wallet', { cause: error });
+  if (e.code === 'INSUFFICIENT_FUNDS') return new FirewallError('INSUFFICIENT_FUNDS', 'Not enough CRO for the payment and gas', { cause: error });
+  const raw = e.reason || e.message?.match(/X402[A-Za-z]*: ([^"']+)/)?.[1] || '';
+  const reason = raw.replace(/^X402[A-Za-z]*: /, '');
+  const code = REASONS.find(([pattern]) => pattern.test(reason))?.[1] ?? 'UNKNOWN';
+  return new FirewallError(code, reason || e.shortMessage || e.message || 'Unknown error', { cause: error });
 }

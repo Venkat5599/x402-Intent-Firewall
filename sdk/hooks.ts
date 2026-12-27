@@ -147,11 +147,14 @@ export function usePolicyState(firewall: X402Firewall | null) {
 
   useEffect(() => {
     if (!firewall) return;
-
+    let live = true;
+    setLoading(true);
+    setError(null);
     firewall.getPolicyState()
-      .then(setPolicy)
-      .catch(setError)
-      .finally(() => setLoading(false));
+      .then((state) => { if (live) setPolicy(state); })
+      .catch((err) => { if (live) setError(err as Error); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
   }, [firewall]);
 
   return { policy, loading, error };

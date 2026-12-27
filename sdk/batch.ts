@@ -1,173 +1,48 @@
-/**
- * Batch Operations for x402 Payment Firewall
- * 
- * @example
- * ```typescript
- * import { batchPay } from '@venkat5599/x402-firewall-sdk/batch';
- * 
- * const results = await batchPay(firewall, [
- *   { recipient: '0x...', amount: '100' },
- *   { recipient: '0x...', amount: '200' }
- * ]);
- * ```
- */
+/** Several payments or intents through one firewall, one after another so nonces and daily caps stay in order. */
+import { formatEther, parseEther } from 'ethers';
+import type { PaymentResult, SimulationResult, X402Firewall } from './index';
+import { parseFirewallError } from './errors';
 
-import type { X402Firewall } from './index';
-import type { PaymentResult } from './index';
-
-export interface BatchPaymentRequest {
-  recipient: string;
-  amount: string;
-}
+export interface BatchPaymentRequest { recipient: string; amount: string }
 
 export interface BatchPaymentResult {
   success: boolean;
+  /** One per payment attempted, in order. Shorter than the input when stopOnError stopped early. */
   results: PaymentResult[];
   successCount: number;
   failureCount: number;
+  /** CRO that actually moved */
   totalAmount: string;
 }
 
-/**
- * Execute multiple payments in sequence
- * 
- * @param firewall X402Firewall instance
- * @param payments Array of payment requests
- * @param options Batch options
- * @returns Batch payment results
- */
-export async function batchPay(
-  firewall: X402Firewall,
-  payments: BatchPaymentRequest[],
-  options?: {
-    stopOnError?: boolean;
-    delayMs?: number;
-  }
-): Promise<BatchPaymentResult> {
-  const { stopOnError = false, delayMs = 0 } = options || {};
-  
+export async function batchPay(firewall: X402Firewall, payments: BatchPaymentRequest[], options: { stopOnError?: boolean; delayMs?: number } = {}): Promise<BatchPaymentResult> {
+  const amounts = payments.map((p) => parseEther(p.amount)); // a bad amount fails here, before anything is sent
   const results: PaymentResult[] = [];
-  let successCount = 0;
-  let failureCount = 0;
-  let totalAmount = 0;
+  let total = 0n;
+  for (const [i, payment] of payments.entries()) {
+    if (i > 0 && options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+    const result = await firewall.pay(payment.recipient, payment.amount);
+    results.push(result);
+    if (result.success) total += amounts[i];
+    else if (options.stopOnError) break;
+  }
+  const successCount = results.filter((r) => r.success).length;
+  return { success: successCount === payments.length, results, successCount, failureCount: results.length - successCount, totalAmount: formatEther(total) };
+}
 
-  for (const payment of payments) {
+export async function batchRegisterIntents(firewall: X402Firewall, intents: (BatchPaymentRequest & { validForSeconds?: number })[]): Promise<({ success: true; hash: string } | { success: false; error: string })[]> {
+  const results: ({ success: true; hash: string } | { success: false; error: string })[] = [];
+  for (const i of intents) {
     try {
-      const result = await firewall.pay(payment.recipient, payment.amount);
-      results.push(result);
-      
-      if (result.success) {
-        successCount++;
-        totalAmount += parseFloat(payment.amount);
-      } else {
-        failureCount++;
-        if (stopOnError) break;
-      }
-      
-      // Optional delay between payments
-      if (delayMs > 0 && payments.indexOf(payment) < payments.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, delayMs));
-      }
+      results.push({ success: true, hash: (await firewall.registerIntent(i.recipient, i.amount, i.validForSeconds)).hash });
     } catch (error) {
-      failureCount++;
-      results.push({
-        success: false,
-        txHash: '',
-        error: (error as Error).message,
-      });
-      
-      if (stopOnError) break;
+      results.push({ success: false, error: parseFirewallError(error).reason });
     }
   }
-
-  return {
-    success: failureCount === 0,
-    results,
-    successCount,
-    failureCount,
-    totalAmount: totalAmount.toString(),
-  };
-}
-
-/**
- * Register multiple intents in batch
- */
-export async function batchRegisterIntents(
-  firewall: X402Firewall,
-  intents: Array<{
-    recipient: string;
-    amount: string;
-    validForSeconds?: number;
-  }>
-): Promise<Array<{ hash: string; success: boolean; error?: string }>> {
-  const results = [];
-
-  for (const intent of intents) {
-    try {
-      const { hash } = await firewall.registerIntent(
-        intent.recipient,
-        intent.amount,
-        intent.validForSeconds
-      );
-      results.push({ hash, success: true });
-    } catch (error) {
-      results.push({
-        hash: '',
-        success: false,
-        error: (error as Error).message,
-      });
-    }
-  }
-
   return results;
 }
 
-/**
- * Simulate multiple payments before executing
- */
-export async function batchSimulate(
-  firewall: X402Firewall,
-  sender: string,
-  payments: BatchPaymentRequest[]
-): Promise<Array<{
-  recipient: string;
-  amount: string;
-  allowed: boolean;
-  reason: string;
-}>> {
-  const results = [];
-
-  for (const payment of payments) {
-    const simulation = await firewall.simulate(
-      sender,
-      payment.recipient,
-      payment.amount
-    );
-    
-    results.push({
-      recipient: payment.recipient,
-      amount: payment.amount,
-      allowed: simulation.allowed,
-      reason: simulation.reason,
-    });
-  }
-
-  return results;
-}
-
-/**
- * Get multiple intents by hash
- */
-export async function batchGetIntents(
-  firewall: X402Firewall,
-  intentHashes: string[]
-): Promise<Array<any>> {
-  const results = [];
-
-  for (const hash of intentHashes) {
-    const intent = await firewall.getIntent(hash);
-    results.push(intent);
-  }
-
-  return results;
+/** Each payment is checked on its own: this does not add them up against the daily cap. */
+export function batchSimulate(firewall: X402Firewall, sender: string, payments: BatchPaymentRequest[]): Promise<(BatchPaymentRequest & SimulationResult)[]> {
+  return Promise.all(payments.map(async (p) => ({ ...p, ...(await firewall.simulate(sender, p.recipient, p.amount)) })));
 }

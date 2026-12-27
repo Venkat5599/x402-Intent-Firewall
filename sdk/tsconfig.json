@@ -2,7 +2,11 @@
   "compilerOptions": {
     "target": "ES2020",
     "module": "commonjs",
-    "lib": ["ES2020", "DOM"],
+    "lib": [
+      "ES2020",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
@@ -15,6 +19,16 @@
     "resolveJsonModule": true,
     "moduleResolution": "node"
   },
-  "include": ["index.ts", "hooks.ts", "batch.ts", "errors.ts", "cli.ts"],
-  "exclude": ["node_modules", "dist"]
+  "include": [
+    "index.ts",
+    "hooks.ts",
+    "batch.ts",
+    "errors.ts",
+    "cli.ts",
+    "http.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
 }

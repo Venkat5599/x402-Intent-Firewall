@@ -1,105 +1,65 @@
 /**
- * x402 Payment Firewall SDK
- * 
- * Drop-in security layer for autonomous agent payments on Cronos
- * 
- * @example
- * ```typescript
- * import { X402Firewall } from '@x402/firewall-sdk';
- * 
- * const firewall = new X402Firewall(signer);
- * 
- * // Simple payment (policy enforced)
- * await firewall.pay(recipient, '100'); // 100 CRO
- * 
- * // With intent flow (for high-value)
- * const intent = await firewall.registerIntent(recipient, '5000');
- * await firewall.approveIntent(intent.hash, 25, 'Low risk');
- * await firewall.executeIntent(intent.hash);
- * ```
+ * x402 Payment Firewall SDK: on-chain spending limits for agents paying in native CRO.
+ *
+ *   const firewall = new X402Firewall(signer);
+ *   const result = await firewall.pay(recipient, '0.5');
+ *   if (!result.success) console.log(result.code, result.reason);
  */
-
-import { 
-  Contract, 
-  Signer, 
-  Provider, 
-  parseEther, 
-  formatEther,
-  JsonRpcProvider,
-  BrowserProvider,
-  ContractTransactionResponse,
-  ContractTransactionReceipt,
-  EventLog
+import {
+  BrowserProvider, Contract, JsonRpcProvider, formatEther, parseEther,
+  type ContractTransactionReceipt, type ContractTransactionResponse, type Eip1193Provider, type Provider, type Signer,
 } from 'ethers';
-import { EventEmitter } from 'events';
+import { FirewallError, parseFirewallError, type FirewallErrorCode } from './errors';
 
-// ============================================================================
-// CONSTANTS
-// ============================================================================
+export { FirewallError, parseFirewallError, type FirewallErrorCode } from './errors';
 
-export const CRONOS_TESTNET = {
-  chainId: 338,
-  name: 'Cronos Testnet',
-  rpc: 'https://evm-t3.cronos.org',
-  explorer: 'https://cronos.org/explorer/testnet3',
-};
+export const CRONOS_TESTNET = { chainId: 338, name: 'Cronos Testnet', rpc: 'https://evm-t3.cronos.org', explorer: 'https://cronos.org/explorer/testnet3' };
+export const CRONOS_MAINNET = { chainId: 25, name: 'Cronos Mainnet', rpc: 'https://evm.cronos.org', explorer: 'https://cronos.org/explorer' };
 
-export const CRONOS_MAINNET = {
-  chainId: 25,
-  name: 'Cronos Mainnet',
-  rpc: 'https://evm.cronos.org',
-  explorer: 'https://cronos.org/explorer',
-};
+export type Network = 'testnet' | 'mainnet';
 
-export const DEPLOYED_CONTRACTS = {
+/** `version` 1 is the original deployment: no tryPay, cancelIntent, intent threshold or enforcer list. */
+export const DEPLOYED_CONTRACTS: Record<Network, { firewall: string; policyEngine: string; version: number }> = {
   testnet: {
     firewall: '0xC3C4E069B294C8ED3841c87d527c942F873CFAA9',
     policyEngine: '0xD0CE6F16969d81997750afE018A34921DeDd04A0',
+    version: 1,
   },
-  mainnet: {
-    firewall: '', // Not deployed yet
-    policyEngine: '',
-  },
+  mainnet: { firewall: '', policyEngine: '', version: 0 },
 };
 
-// ============================================================================
-// ABIs
-// ============================================================================
-
-const FIREWALL_ABI = [
-  // Intent functions
+export const FIREWALL_ABI = [
+  'function executePayment(address recipient) payable',
+  'function tryPayment(address recipient) payable returns (bool executed)',
+  'function simulatePayment(address sender, address recipient, uint256 amount) view returns (bool allowed, string reason)',
   'function registerIntent(address recipient, uint256 amount, uint256 validFor) returns (bytes32)',
   'function approveIntent(bytes32 intentHash, uint256 riskScore, string reason)',
   'function rejectIntent(bytes32 intentHash, uint256 riskScore, string reason)',
+  'function cancelIntent(bytes32 intentHash)',
   'function executeIntent(bytes32 intentHash) payable',
-  // Direct execution
-  'function executePayment(address recipient) payable',
-  // View functions
   'function getIntent(bytes32 intentHash) view returns (tuple(bytes32 intentHash, address sender, address recipient, uint256 amount, uint256 expiry, uint8 status, uint256 riskScore, string reason, uint256 createdAt))',
   'function getSenderIntents(address sender) view returns (bytes32[])',
   'function getStats() view returns (uint256, uint256, uint256, uint256, uint256, uint256)',
-  'function simulatePayment(address sender, address recipient, uint256 amount) view returns (bool allowed, string reason)',
   'function paused() view returns (bool)',
-  'function authorizedAgents(address) view returns (bool)',
   'function owner() view returns (address)',
-  // Admin
+  'function authorizedAgents(address) view returns (bool)',
+  'function minPaymentInterval() view returns (uint256)',
+  'function intentThreshold() view returns (uint256)',
   'function pause()',
   'function unpause()',
   'function addAgent(address agent)',
   'function removeAgent(address agent)',
   'function setMinPaymentInterval(uint256 interval)',
-  // Events
+  'function setIntentThreshold(uint256 threshold)',
   'event IntentRegistered(bytes32 indexed intentHash, address indexed sender, address indexed recipient, uint256 amount, uint256 expiry)',
   'event IntentApproved(bytes32 indexed intentHash, address indexed agent, uint256 riskScore, string reason)',
   'event IntentRejected(bytes32 indexed intentHash, address indexed agent, uint256 riskScore, string reason)',
+  'event IntentCancelled(bytes32 indexed intentHash, address indexed sender)',
   'event PaymentExecuted(bytes32 indexed intentHash, address indexed sender, address indexed recipient, uint256 amount, uint256 timestamp)',
   'event PaymentBlocked(bytes32 indexed intentHash, address indexed sender, address indexed recipient, uint256 amount, string reason)',
-  'event EmergencyPause(address indexed by, uint256 timestamp)',
-  'event EmergencyUnpause(address indexed by, uint256 timestamp)',
-];
+] as const;
 
-const POLICY_ENGINE_ABI = [
-  'function evaluate(address sender, address recipient, uint256 amount) returns (bool allowed, string reason)',
+export const POLICY_ENGINE_ABI = [
   'function evaluateView(address sender, address recipient, uint256 amount) view returns (bool allowed, string reason)',
   'function globalMaxPayment() view returns (uint256)',
   'function globalDailyLimit() view returns (uint256)',
@@ -109,34 +69,25 @@ const POLICY_ENGINE_ABI = [
   'function recipientWhitelist(address) view returns (bool)',
   'function getDailySpent(address sender) view returns (uint256)',
   'function getDailyRemaining(address sender) view returns (uint256)',
-  // Admin
+  'function owner() view returns (address)',
   'function setGlobalMaxPayment(uint256 max)',
   'function setGlobalDailyLimit(uint256 limit)',
   'function setGlobalWhitelistEnabled(bool enabled)',
+  'function setSenderMaxPayment(address sender, uint256 max)',
+  'function setSenderDailyLimit(address sender, uint256 limit)',
   'function blockSender(address sender, bool blocked)',
   'function blacklistRecipient(address recipient, bool blacklisted)',
   'function whitelistRecipient(address recipient, bool whitelisted)',
-  'function owner() view returns (address)',
-];
+] as const;
 
-// ============================================================================
-// TYPES
-// ============================================================================
+export enum IntentStatus { PENDING, APPROVED, REJECTED, EXECUTED, EXPIRED, CANCELLED }
 
-export enum IntentStatus {
-  PENDING = 0,
-  APPROVED = 1,
-  REJECTED = 2,
-  EXECUTED = 3,
-  EXPIRED = 4,
-  CANCELLED = 5,
-}
-
+/** Amounts everywhere in this SDK are strings in CRO, e.g. "0.5". */
 export interface PaymentIntent {
   intentHash: string;
   sender: string;
   recipient: string;
-  amount: string; // in CRO
+  amount: string;
   expiry: number;
   status: IntentStatus;
   riskScore: number;
@@ -149,721 +100,224 @@ export interface FirewallStats {
   totalApproved: number;
   totalRejected: number;
   totalExecuted: number;
+  /** Refusals recorded by tryPay. A reverted payment cannot be counted on-chain. */
   totalBlocked: number;
-  totalVolume: string; // in CRO
+  totalVolume: string;
 }
 
-export interface PolicyState {
-  maxPayment: string; // in CRO
-  dailyLimit: string; // in CRO
-  whitelistEnabled: boolean;
-}
+export interface PolicyState { maxPayment: string; dailyLimit: string; whitelistEnabled: boolean }
+export interface SimulationResult { allowed: boolean; reason: string }
 
-export interface PaymentResult {
-  success: boolean;
-  txHash: string;
-  blockNumber?: number;
-  gasUsed?: string;
-  error?: string;
-  revertReason?: string;
-}
+export type PaymentResult =
+  | { success: true; txHash: string; blockNumber: number; gasUsed: string }
+  /** `txHash` is set only when a transaction was mined, so gas was spent. */
+  | { success: false; code: FirewallErrorCode; reason: string; txHash?: string };
 
-export interface SimulationResult {
-  allowed: boolean;
-  reason: string;
-}
+export interface PaymentExecutedEvent { intentHash: string; sender: string; recipient: string; amount: string; timestamp: number; txHash: string }
+export interface PaymentBlockedEvent { intentHash: string; sender: string; recipient: string; amount: string; reason: string; txHash: string }
+export interface IntentRegisteredEvent { intentHash: string; sender: string; recipient: string; amount: string; expiry: number; txHash: string }
+export interface IntentDecidedEvent { intentHash: string; agent: string; riskScore: number; reason: string; txHash: string }
 
-// ============================================================================
-// EVENT TYPES
-// ============================================================================
+export interface FirewallOptions { network?: Network; firewallAddress?: string; policyEngineAddress?: string }
 
-export interface PaymentExecutedEvent {
-  intentHash: string;
-  sender: string;
-  recipient: string;
-  amount: string;
-  timestamp: number;
-  txHash: string;
-}
+export class X402Firewall {
+  readonly address: string;
+  readonly policyEngineAddress: string;
+  readonly provider: Provider;
+  readonly signer: Signer | null;
+  /** The underlying ethers contracts, for anything this class does not wrap. */
+  readonly contract: Contract;
+  readonly policyEngine: Contract;
 
-export interface PaymentBlockedEvent {
-  intentHash: string;
-  sender: string;
-  recipient: string;
-  amount: string;
-  reason: string;
-  txHash: string;
-}
+  constructor(signerOrProvider: Signer | Provider, options: FirewallOptions = {}) {
+    const network = options.network ?? 'testnet';
+    this.address = options.firewallAddress ?? DEPLOYED_CONTRACTS[network].firewall;
+    this.policyEngineAddress = options.policyEngineAddress ?? DEPLOYED_CONTRACTS[network].policyEngine;
+    if (!this.address || !this.policyEngineAddress) throw new Error(`No contracts deployed on ${network}`);
 
-export interface IntentRegisteredEvent {
-  intentHash: string;
-  sender: string;
-  recipient: string;
-  amount: string;
-  expiry: number;
-  txHash: string;
-}
-
-export interface IntentApprovedEvent {
-  intentHash: string;
-  agent: string;
-  riskScore: number;
-  reason: string;
-  txHash: string;
-}
-
-// ============================================================================
-// MAIN SDK CLASS
-// ============================================================================
-
-export class X402Firewall extends EventEmitter {
-  private firewall: Contract;
-  private policyEngine: Contract;
-  private signer: Signer | null;
-  private provider: Provider;
-  private eventListeners: Map<string, any> = new Map();
-  
-  constructor(
-    signerOrProvider: Signer | Provider,
-    options?: {
-      firewallAddress?: string;
-      policyEngineAddress?: string;
-      network?: 'testnet' | 'mainnet';
-    }
-  ) {
-    super();
-    
-    const network = options?.network || 'testnet';
-    const addresses = DEPLOYED_CONTRACTS[network];
-    
-    const firewallAddress = options?.firewallAddress || addresses.firewall;
-    const policyEngineAddress = options?.policyEngineAddress || addresses.policyEngine;
-    
-    if (!firewallAddress || !policyEngineAddress) {
-      throw new Error(`Contracts not deployed on ${network}`);
-    }
-    
     if ('getAddress' in signerOrProvider) {
-      this.signer = signerOrProvider as Signer;
-      this.provider = (signerOrProvider as Signer).provider!;
+      if (!signerOrProvider.provider) throw new Error('The signer must be connected to a provider');
+      this.signer = signerOrProvider;
+      this.provider = signerOrProvider.provider;
     } else {
       this.signer = null;
-      this.provider = signerOrProvider as Provider;
+      this.provider = signerOrProvider;
     }
-    
-    this.firewall = new Contract(
-      firewallAddress,
-      FIREWALL_ABI,
-      this.signer || this.provider
-    );
-    
-    this.policyEngine = new Contract(
-      policyEngineAddress,
-      POLICY_ENGINE_ABI,
-      this.signer || this.provider
-    );
+    const runner = this.signer ?? this.provider;
+    this.contract = new Contract(this.address, FIREWALL_ABI, runner);
+    this.policyEngine = new Contract(this.policyEngineAddress, POLICY_ENGINE_ABI, runner);
   }
 
-  // ==========================================================================
-  // STATIC FACTORY METHODS
-  // ==========================================================================
-
-  /**
-   * Create SDK instance from browser wallet (MetaMask)
-   */
-  static async fromBrowserWallet(options?: { network?: 'testnet' | 'mainnet' }): Promise<X402Firewall> {
-    if (typeof window === 'undefined' || !window.ethereum) {
-      throw new Error('No browser wallet found');
-    }
-    const provider = new BrowserProvider(window.ethereum);
-    const signer = await provider.getSigner();
-    return new X402Firewall(signer, options);
+  /** Connect to the browser's injected wallet. */
+  static async fromBrowserWallet(options?: FirewallOptions): Promise<X402Firewall> {
+    const injected = (globalThis as { ethereum?: Eip1193Provider }).ethereum;
+    if (!injected) throw new Error('No browser wallet found');
+    return new X402Firewall(await new BrowserProvider(injected).getSigner(), options);
   }
 
-  /**
-   * Create read-only SDK instance
-   */
-  static readOnly(options?: { network?: 'testnet' | 'mainnet' }): X402Firewall {
-    const network = options?.network || 'testnet';
-    const rpc = network === 'mainnet' ? CRONOS_MAINNET.rpc : CRONOS_TESTNET.rpc;
-    const provider = new JsonRpcProvider(rpc);
-    return new X402Firewall(provider, options);
+  /** Read and simulate without a key. */
+  static readOnly(options: FirewallOptions & { rpcUrl?: string } = {}): X402Firewall {
+    const chain = options.network === 'mainnet' ? CRONOS_MAINNET : CRONOS_TESTNET;
+    // the public RPC drops large JSON-RPC batches, and sits behind a balancer that loses log filters
+    return new X402Firewall(new JsonRpcProvider(options.rpcUrl ?? chain.rpc, undefined, { batchMaxCount: 1, polling: true }), options);
   }
 
-  // ==========================================================================
-  // SIMPLE PAYMENT (Most Common Use Case)
-  // ==========================================================================
+  // ---- paying ----
 
-  /**
-   * Execute a payment through the firewall
-   * Policy is automatically enforced on-chain
-   * 
-   * @param recipient Address to pay
-   * @param amountInCRO Amount in CRO (e.g., "100" for 100 CRO)
-   * @returns Payment result with transaction hash
-   * 
-   * @example
-   * ```typescript
-   * const result = await firewall.pay('0x...', '100');
-   * if (result.success) {
-   *   console.log('Paid!', result.txHash);
-   * } else {
-   *   console.log('Blocked:', result.revertReason);
-   * }
-   * ```
-   */
-  async pay(recipient: string, amountInCRO: string): Promise<PaymentResult> {
-    if (!this.signer) throw new Error('Signer required for transactions');
-    
-    try {
-      const tx: ContractTransactionResponse = await this.firewall.executePayment(
-        recipient,
-        { value: parseEther(amountInCRO), gasLimit: 300000 }
-      );
-      
-      const receipt: ContractTransactionReceipt | null = await tx.wait();
-      
-      return {
-        success: true,
-        txHash: receipt!.hash,
-        blockNumber: receipt!.blockNumber,
-        gasUsed: receipt!.gasUsed.toString(),
-      };
-    } catch (err: unknown) {
-      const error = err as Error & { reason?: string };
-      let revertReason = '';
-      if (error.message?.includes('X402Firewall:')) {
-        const match = error.message.match(/X402Firewall: (.+?)(?:"|$)/);
-        if (match) revertReason = match[1];
-      }
-      
-      return {
-        success: false,
-        txHash: '',
-        error: error.message,
-        revertReason: revertReason || undefined,
-      };
-    }
+  /** Pay through the firewall. A refusal is normally caught before sending, so it costs no gas. */
+  pay(recipient: string, amount: string): Promise<PaymentResult> {
+    return this.result(() => this.contract.executePayment(recipient, { value: parseEther(amount) }));
   }
 
-  /**
-   * Simulate a payment without executing
-   * Use this to check if a payment would be allowed
-   */
-  async simulate(sender: string, recipient: string, amountInCRO: string): Promise<SimulationResult> {
-    const result = await this.firewall.simulatePayment(
-      sender,
-      recipient,
-      parseEther(amountInCRO)
-    );
-    return { allowed: result[0], reason: result[1] };
+  /** Like pay, but a refusal is sent, refunded and recorded on-chain as PaymentBlocked. Costs gas either way. */
+  async tryPay(recipient: string, amount: string): Promise<PaymentResult> {
+    let blocked = '';
+    const result = await this.result(() => this.contract.tryPayment(recipient, { value: parseEther(amount) }), (receipt) => {
+      blocked = this.log(receipt, 'PaymentBlocked')?.reason ?? '';
+    });
+    if (!result.success || !blocked) return result;
+    const { code, reason } = parseFirewallError(blocked);
+    return { success: false, code, reason, txHash: result.txHash };
   }
 
-  // ==========================================================================
-  // INTENT FLOW (For High-Value or Audited Payments)
-  // ==========================================================================
-
-  /**
-   * Register a payment intent for approval
-   * Use this for high-value payments that need review
-   */
-  async registerIntent(
-    recipient: string,
-    amountInCRO: string,
-    validForSeconds: number = 3600
-  ): Promise<{ hash: string; tx: ContractTransactionReceipt }> {
-    if (!this.signer) throw new Error('Signer required');
-    
-    const tx = await this.firewall.registerIntent(
-      recipient,
-      parseEther(amountInCRO),
-      validForSeconds
-    );
-    const receipt = await tx.wait();
-    
-    // Extract intent hash from event
-    const event = receipt.logs.find(
-      (log: { fragment?: { name: string } }) => log.fragment?.name === 'IntentRegistered'
-    );
-    const intentHash = event?.args?.[0] || '';
-    
-    return { hash: intentHash, tx: receipt };
+  async simulate(sender: string, recipient: string, amount: string): Promise<SimulationResult> {
+    const [allowed, reason] = await this.contract.simulatePayment(sender, recipient, parseEther(amount));
+    return { allowed, reason };
   }
 
-  /**
-   * Approve a pending intent (agent/admin only)
-   */
-  async approveIntent(intentHash: string, riskScore: number, reason: string): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.firewall.approveIntent(intentHash, riskScore, reason);
-    return tx.wait();
+  async estimatePaymentCost(recipient: string, amount: string): Promise<{ gasLimit: bigint; gasPrice: bigint; gasCost: string; total: string }> {
+    const value = parseEther(amount);
+    const [gasLimit, fees] = await Promise.all([this.contract.executePayment.estimateGas(recipient, { value }), this.provider.getFeeData()]);
+    const gasPrice = fees.gasPrice ?? fees.maxFeePerGas ?? 0n;
+    return { gasLimit, gasPrice, gasCost: formatEther(gasLimit * gasPrice), total: formatEther(gasLimit * gasPrice + value) };
   }
 
-  /**
-   * Reject a pending intent (agent/admin only)
-   */
-  async rejectIntent(intentHash: string, riskScore: number, reason: string): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.firewall.rejectIntent(intentHash, riskScore, reason);
-    return tx.wait();
+  // ---- intents ----
+
+  /** Announce a payment for review. Resolves to the intent hash. */
+  async registerIntent(recipient: string, amount: string, validForSeconds = 3600): Promise<{ hash: string; receipt: ContractTransactionReceipt }> {
+    const receipt = await this.send(() => this.contract.registerIntent(recipient, parseEther(amount), validForSeconds));
+    const hash = this.log(receipt, 'IntentRegistered')?.intentHash;
+    if (!hash) throw new Error('The receipt has no IntentRegistered log');
+    return { hash, receipt };
   }
 
-  /**
-   * Execute an approved intent
-   */
+  /** Pay an intent an agent has approved. */
   async executeIntent(intentHash: string): Promise<PaymentResult> {
-    if (!this.signer) throw new Error('Signer required');
-    
     const intent = await this.getIntent(intentHash);
-    if (!intent) throw new Error('Intent not found');
-    
-    try {
-      const tx = await this.firewall.executeIntent(intentHash, {
-        value: parseEther(intent.amount),
-        gasLimit: 300000,
-      });
-      const receipt = await tx.wait();
-      
-      return {
-        success: true,
-        txHash: receipt.hash,
-        blockNumber: receipt.blockNumber,
-        gasUsed: receipt.gasUsed.toString(),
-      };
-    } catch (err: unknown) {
-      const error = err as Error;
-      return {
-        success: false,
-        txHash: '',
-        error: error.message,
-      };
-    }
+    if (!intent) return { success: false, code: 'INTENT_NOT_FOUND', reason: 'intent not found' };
+    return this.result(() => this.contract.executeIntent(intentHash, { value: parseEther(intent.amount) }));
   }
 
-  /**
-   * Get intent details
-   */
+  approveIntent(intentHash: string, riskScore: number, reason: string) { return this.send(() => this.contract.approveIntent(intentHash, riskScore, reason)); }
+  rejectIntent(intentHash: string, riskScore: number, reason: string) { return this.send(() => this.contract.rejectIntent(intentHash, riskScore, reason)); }
+  cancelIntent(intentHash: string) { return this.send(() => this.contract.cancelIntent(intentHash)); }
+
+  /** Null when no such intent exists. Network errors are thrown, not hidden. */
   async getIntent(intentHash: string): Promise<PaymentIntent | null> {
-    try {
-      const intent = await this.firewall.getIntent(intentHash);
-      if (intent.createdAt === 0n) return null;
-      
-      return {
-        intentHash: intent.intentHash,
-        sender: intent.sender,
-        recipient: intent.recipient,
-        amount: formatEther(intent.amount),
-        expiry: Number(intent.expiry),
-        status: Number(intent.status) as IntentStatus,
-        riskScore: Number(intent.riskScore),
-        reason: intent.reason,
-        createdAt: Number(intent.createdAt),
-      };
-    } catch {
-      return null;
-    }
+    const i = await this.contract.getIntent(intentHash);
+    if (i.createdAt === 0n) return null;
+    const expiry = Number(i.expiry);
+    let status = Number(i.status) as IntentStatus;
+    // the first deployment reports an expired intent as still open
+    if (status <= IntentStatus.APPROVED && Date.now() / 1000 >= expiry) status = IntentStatus.EXPIRED;
+    return { intentHash: i.intentHash, sender: i.sender, recipient: i.recipient, amount: formatEther(i.amount), expiry, status, riskScore: Number(i.riskScore), reason: i.reason, createdAt: Number(i.createdAt) };
   }
 
-  // ==========================================================================
-  // VIEW FUNCTIONS
-  // ==========================================================================
+  async getSenderIntents(sender: string): Promise<string[]> { return [...(await this.contract.getSenderIntents(sender))]; }
+
+  // ---- reading ----
 
   async getStats(): Promise<FirewallStats> {
-    const stats = await this.firewall.getStats();
-    return {
-      totalIntents: Number(stats[0]),
-      totalApproved: Number(stats[1]),
-      totalRejected: Number(stats[2]),
-      totalExecuted: Number(stats[3]),
-      totalBlocked: Number(stats[4]),
-      totalVolume: formatEther(stats[5]),
-    };
+    const s = await this.contract.getStats();
+    return { totalIntents: Number(s[0]), totalApproved: Number(s[1]), totalRejected: Number(s[2]), totalExecuted: Number(s[3]), totalBlocked: Number(s[4]), totalVolume: formatEther(s[5]) };
   }
 
   async getPolicyState(): Promise<PolicyState> {
-    const [maxPayment, dailyLimit, whitelistEnabled] = await Promise.all([
-      this.policyEngine.globalMaxPayment(),
-      this.policyEngine.globalDailyLimit(),
-      this.policyEngine.globalWhitelistEnabled(),
-    ]);
-    
-    return {
-      maxPayment: formatEther(maxPayment),
-      dailyLimit: formatEther(dailyLimit),
-      whitelistEnabled,
-    };
+    const [max, daily, whitelistEnabled] = await Promise.all([this.policyEngine.globalMaxPayment(), this.policyEngine.globalDailyLimit(), this.policyEngine.globalWhitelistEnabled()]);
+    return { maxPayment: formatEther(max), dailyLimit: formatEther(daily), whitelistEnabled };
   }
 
-  async getDailyRemaining(sender: string): Promise<string> {
-    const remaining = await this.policyEngine.getDailyRemaining(sender);
-    return formatEther(remaining);
-  }
+  async getDailyRemaining(sender: string): Promise<string> { return formatEther(await this.policyEngine.getDailyRemaining(sender)); }
+  isPaused(): Promise<boolean> { return this.contract.paused(); }
+  isAgent(address: string): Promise<boolean> { return this.contract.authorizedAgents(address); }
+  isSenderBlocked(sender: string): Promise<boolean> { return this.policyEngine.senderBlocked(sender); }
+  isRecipientBlacklisted(recipient: string): Promise<boolean> { return this.policyEngine.recipientBlacklist(recipient); }
 
-  async isPaused(): Promise<boolean> {
-    return this.firewall.paused();
-  }
+  // ---- owner ----
 
-  async isAgent(address: string): Promise<boolean> {
-    return this.firewall.authorizedAgents(address);
-  }
+  pause() { return this.send(() => this.contract.pause()); }
+  unpause() { return this.send(() => this.contract.unpause()); }
+  addAgent(agent: string) { return this.send(() => this.contract.addAgent(agent)); }
+  removeAgent(agent: string) { return this.send(() => this.contract.removeAgent(agent)); }
+  setRateLimit(seconds: number) { return this.send(() => this.contract.setMinPaymentInterval(seconds)); }
+  setIntentThreshold(amount: string) { return this.send(() => this.contract.setIntentThreshold(parseEther(amount))); }
+  setMaxPayment(amount: string) { return this.send(() => this.policyEngine.setGlobalMaxPayment(parseEther(amount))); }
+  setDailyLimit(amount: string) { return this.send(() => this.policyEngine.setGlobalDailyLimit(parseEther(amount))); }
+  blockSender(sender: string, blocked: boolean) { return this.send(() => this.policyEngine.blockSender(sender, blocked)); }
+  blacklistRecipient(recipient: string, blacklisted: boolean) { return this.send(() => this.policyEngine.blacklistRecipient(recipient, blacklisted)); }
 
-  async isSenderBlocked(sender: string): Promise<boolean> {
-    return this.policyEngine.senderBlocked(sender);
-  }
+  // ---- events: each returns a function that unsubscribes ----
 
-  async isRecipientBlacklisted(recipient: string): Promise<boolean> {
-    return this.policyEngine.recipientBlacklist(recipient);
-  }
-
-  // ==========================================================================
-  // ADMIN FUNCTIONS (Owner Only)
-  // ==========================================================================
-
-  async pause(): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.firewall.pause();
-    return tx.wait();
-  }
-
-  async unpause(): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.firewall.unpause();
-    return tx.wait();
-  }
-
-  async addAgent(agent: string): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.firewall.addAgent(agent);
-    return tx.wait();
-  }
-
-  async setRateLimit(intervalSeconds: number): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.firewall.setMinPaymentInterval(intervalSeconds);
-    return tx.wait();
-  }
-
-  async blockSender(sender: string, blocked: boolean): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.policyEngine.blockSender(sender, blocked);
-    return tx.wait();
-  }
-
-  async blacklistRecipient(recipient: string, blacklisted: boolean): Promise<ContractTransactionReceipt> {
-    if (!this.signer) throw new Error('Signer required');
-    const tx = await this.policyEngine.blacklistRecipient(recipient, blacklisted);
-    return tx.wait();
-  }
-
-  // ==========================================================================
-  // EVENT LISTENERS
-  // ==========================================================================
-
-  /**
-   * Listen to payment executed events
-   * 
-   * @example
-   * ```typescript
-   * firewall.onPaymentExecuted((event) => {
-   *   console.log('Payment sent:', event.amount, 'CRO to', event.recipient);
-   * });
-   * ```
-   */
   onPaymentExecuted(callback: (event: PaymentExecutedEvent) => void): () => void {
-    const listener = async (...args: any[]) => {
-      const [intentHash, sender, recipient, amount, timestamp, event] = args;
-      callback({
-        intentHash,
-        sender,
-        recipient,
-        amount: formatEther(amount),
-        timestamp: Number(timestamp),
-        txHash: event.log.transactionHash,
-      });
-    };
-    
-    this.firewall.on('PaymentExecuted', listener);
-    this.eventListeners.set('PaymentExecuted', listener);
-    
-    // Return unsubscribe function
-    return () => this.firewall.off('PaymentExecuted', listener);
+    return this.listen('PaymentExecuted', ([intentHash, sender, recipient, amount, timestamp], txHash) => callback({ intentHash, sender, recipient, amount: formatEther(amount), timestamp: Number(timestamp), txHash }));
   }
 
-  /**
-   * Listen to payment blocked events
-   */
+  /** Fires for refusals made through tryPay. A payment that reverts leaves no event. */
   onPaymentBlocked(callback: (event: PaymentBlockedEvent) => void): () => void {
-    const listener = async (...args: any[]) => {
-      const [intentHash, sender, recipient, amount, reason, event] = args;
-      callback({
-        intentHash,
-        sender,
-        recipient,
-        amount: formatEther(amount),
-        reason,
-        txHash: event.log.transactionHash,
-      });
-    };
-    
-    this.firewall.on('PaymentBlocked', listener);
-    this.eventListeners.set('PaymentBlocked', listener);
-    
-    return () => this.firewall.off('PaymentBlocked', listener);
+    return this.listen('PaymentBlocked', ([intentHash, sender, recipient, amount, reason], txHash) => callback({ intentHash, sender, recipient, amount: formatEther(amount), reason, txHash }));
   }
 
-  /**
-   * Listen to intent registered events
-   */
   onIntentRegistered(callback: (event: IntentRegisteredEvent) => void): () => void {
-    const listener = async (...args: any[]) => {
-      const [intentHash, sender, recipient, amount, expiry, event] = args;
-      callback({
-        intentHash,
-        sender,
-        recipient,
-        amount: formatEther(amount),
-        expiry: Number(expiry),
-        txHash: event.log.transactionHash,
-      });
-    };
-    
-    this.firewall.on('IntentRegistered', listener);
-    this.eventListeners.set('IntentRegistered', listener);
-    
-    return () => this.firewall.off('IntentRegistered', listener);
+    return this.listen('IntentRegistered', ([intentHash, sender, recipient, amount, expiry], txHash) => callback({ intentHash, sender, recipient, amount: formatEther(amount), expiry: Number(expiry), txHash }));
   }
 
-  /**
-   * Listen to intent approved events
-   */
-  onIntentApproved(callback: (event: IntentApprovedEvent) => void): () => void {
-    const listener = async (...args: any[]) => {
-      const [intentHash, agent, riskScore, reason, event] = args;
-      callback({
-        intentHash,
-        agent,
-        riskScore: Number(riskScore),
-        reason,
-        txHash: event.log.transactionHash,
-      });
-    };
-    
-    this.firewall.on('IntentApproved', listener);
-    this.eventListeners.set('IntentApproved', listener);
-    
-    return () => this.firewall.off('IntentApproved', listener);
+  onIntentApproved(callback: (event: IntentDecidedEvent) => void): () => void {
+    return this.listen('IntentApproved', ([intentHash, agent, riskScore, reason], txHash) => callback({ intentHash, agent, riskScore: Number(riskScore), reason, txHash }));
   }
 
-  /**
-   * Remove all event listeners
-   */
-  removeAllListeners(): this {
-    this.firewall.removeAllListeners();
-    this.eventListeners.clear();
-    return this;
+  onIntentRejected(callback: (event: IntentDecidedEvent) => void): () => void {
+    return this.listen('IntentRejected', ([intentHash, agent, riskScore, reason], txHash) => callback({ intentHash, agent, riskScore: Number(riskScore), reason, txHash }));
   }
 
-  // ==========================================================================
-  // GAS ESTIMATION
-  // ==========================================================================
-
-  /**
-   * Estimate gas cost for a payment
-   * 
-   * @returns Estimated gas cost in CRO
-   * 
-   * @example
-   * ```typescript
-   * const cost = await firewall.estimatePaymentCost('0x...', '100');
-   * console.log('Will cost approximately', cost, 'CRO in gas');
-   * ```
-   */
-  async estimatePaymentCost(recipient: string, amountInCRO: string): Promise<{
-    gasLimit: bigint;
-    gasPrice: bigint;
-    gasCostInCRO: string;
-    totalCostInCRO: string;
-  }> {
-    const gasLimit = await this.firewall.executePayment.estimateGas(
-      recipient,
-      { value: parseEther(amountInCRO) }
-    );
-    
-    const feeData = await this.provider.getFeeData();
-    const gasPrice = feeData.gasPrice || 0n;
-    
-    const gasCost = gasLimit * gasPrice;
-    const totalCost = gasCost + parseEther(amountInCRO);
-    
-    return {
-      gasLimit,
-      gasPrice,
-      gasCostInCRO: formatEther(gasCost),
-      totalCostInCRO: formatEther(totalCost),
-    };
+  private listen(name: string, handler: (args: any[], txHash: string) => void): () => void {
+    const listener = (...args: any[]) => handler(args, args[args.length - 1].log.transactionHash);
+    void this.contract.on(name, listener);
+    return () => void this.contract.off(name, listener);
   }
 
-  /**
-   * Estimate gas for intent execution
-   */
-  async estimateIntentCost(intentHash: string): Promise<{
-    gasLimit: bigint;
-    gasPrice: bigint;
-    gasCostInCRO: string;
-  }> {
-    const intent = await this.getIntent(intentHash);
-    if (!intent) throw new Error('Intent not found');
-    
-    const gasLimit = await this.firewall.executeIntent.estimateGas(
-      intentHash,
-      { value: parseEther(intent.amount) }
-    );
-    
-    const feeData = await this.provider.getFeeData();
-    const gasPrice = feeData.gasPrice || 0n;
-    
-    const gasCost = gasLimit * gasPrice;
-    
-    return {
-      gasLimit,
-      gasPrice,
-      gasCostInCRO: formatEther(gasCost),
-    };
-  }
+  // ---- internals ----
 
-  // ==========================================================================
-  // UTILITY
-  // ==========================================================================
-
-  get addresses() {
-    return {
-      firewall: this.firewall.target,
-      policyEngine: this.policyEngine.target,
-    };
-  }
-}
-
-// ============================================================================
-// x402 INTEGRATION HELPERS
-// ============================================================================
-
-/**
- * x402 Payment Handler with Firewall Protection
- * 
- * Drop-in replacement for x402 payment processing
- */
-export class X402ProtectedPaymentHandler {
-  private firewall: X402Firewall;
-  
-  constructor(firewall: X402Firewall) {
-    this.firewall = firewall;
-  }
-
-  /**
-   * Process an x402 payment request with firewall protection
-   * 
-   * @example
-   * ```typescript
-   * // In your x402 payment endpoint
-   * app.post('/x402/pay', async (req, res) => {
-   *   const { recipient, amount } = req.body;
-   *   const result = await handler.processPayment(recipient, amount);
-   *   res.json(result);
-   * });
-   * ```
-   */
-  async processPayment(recipient: string, amountInCRO: string): Promise<{
-    success: boolean;
-    txHash?: string;
-    error?: string;
-    policyReason?: string;
-  }> {
-    // Step 1: Pre-check policy
-    const sender = await (this.firewall as unknown as { signer: Signer }).signer.getAddress();
-    const simulation = await this.firewall.simulate(sender, recipient, amountInCRO);
-    
-    if (!simulation.allowed) {
-      return {
-        success: false,
-        error: 'Policy check failed',
-        policyReason: simulation.reason,
-      };
+  private log(receipt: ContractTransactionReceipt, name: string): Record<string, any> | undefined {
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== this.address.toLowerCase()) continue;
+      const parsed = this.contract.interface.parseLog(log);
+      if (parsed?.name === name) return parsed.args.toObject();
     }
-    
-    // Step 2: Execute through firewall
-    const result = await this.firewall.pay(recipient, amountInCRO);
-    
-    return {
-      success: result.success,
-      txHash: result.txHash || undefined,
-      error: result.error,
-      policyReason: result.revertReason,
-    };
   }
 
-  /**
-   * Process high-value payment with intent flow
-   */
-  async processHighValuePayment(
-    recipient: string,
-    amountInCRO: string,
-    riskAssessment: { score: number; reason: string }
-  ): Promise<{
-    success: boolean;
-    intentHash?: string;
-    txHash?: string;
-    error?: string;
-  }> {
+  private async send(call: () => Promise<ContractTransactionResponse>): Promise<ContractTransactionReceipt> {
+    if (!this.signer) throw new Error('A signer is required to send transactions');
     try {
-      // Step 1: Register intent
-      const { hash } = await this.firewall.registerIntent(recipient, amountInCRO);
-      
-      // Step 2: Auto-approve based on risk assessment
-      if (riskAssessment.score < 50) {
-        await this.firewall.approveIntent(hash, riskAssessment.score, riskAssessment.reason);
-        
-        // Step 3: Execute
-        const result = await this.firewall.executeIntent(hash);
-        
-        return {
-          success: result.success,
-          intentHash: hash,
-          txHash: result.txHash || undefined,
-          error: result.error,
-        };
-      } else {
-        // High risk - reject
-        await this.firewall.rejectIntent(hash, riskAssessment.score, riskAssessment.reason);
-        return {
-          success: false,
-          intentHash: hash,
-          error: `High risk payment rejected: ${riskAssessment.reason}`,
-        };
-      }
-    } catch (err: unknown) {
-      const error = err as Error;
-      return {
-        success: false,
-        error: error.message,
-      };
+      const receipt = await (await call()).wait();
+      if (!receipt) throw new Error('The transaction was not mined');
+      return receipt;
+    } catch (error) {
+      throw parseFirewallError(error);
+    }
+  }
+
+  private async result(call: () => Promise<ContractTransactionResponse>, inspect?: (receipt: ContractTransactionReceipt) => void): Promise<PaymentResult> {
+    try {
+      const receipt = await this.send(call);
+      inspect?.(receipt);
+      return { success: true, txHash: receipt.hash, blockNumber: receipt.blockNumber, gasUsed: receipt.gasUsed.toString() };
+    } catch (error) {
+      if (!(error instanceof FirewallError)) throw error;
+      const mined = (error as { cause?: { receipt?: { hash: string } } }).cause?.receipt?.hash;
+      return { success: false, code: error.code, reason: error.reason, ...(mined && { txHash: mined }) };
     }
   }
 }
-
-// ============================================================================
-// EXPORTS
-// ============================================================================
 
 export default X402Firewall;
-
-// Type augmentation for window.ethereum
-declare global {
-  interface Window {
-    ethereum?: {
-      isMetaMask?: boolean;
-      request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-      on: (event: string, callback: (...args: unknown[]) => void) => void;
-      removeListener: (event: string, callback: (...args: unknown[]) => void) => void;
-    };
-  }
-}
