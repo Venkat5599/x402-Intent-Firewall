@@ -43,16 +43,16 @@ const config: HardhatUserConfig = {
         network: "cronos-testnet",
         chainId: 338,
         urls: {
-          apiURL: "https://cronos.org/explorer/testnet3/api",
-          browserURL: "https://cronos.org/explorer/testnet3",
+          apiURL: `https://explorer-api.cronos.org/testnet/api/v1/hardhat/contract?apikey=${process.env.CRONOSCAN_API_KEY || ""}`,
+          browserURL: "https://explorer.cronos.com/testnet",
         },
       },
       {
         network: "cronos-mainnet",
         chainId: 25,
         urls: {
-          apiURL: "https://cronos.org/explorer/api",
-          browserURL: "https://cronos.org/explorer",
+          apiURL: `https://explorer-api.cronos.org/mainnet/api/v1/hardhat/contract?apikey=${process.env.CRONOSCAN_API_KEY || ""}`,
+          browserURL: "https://explorer.cronos.com",
         },
       },
     ],

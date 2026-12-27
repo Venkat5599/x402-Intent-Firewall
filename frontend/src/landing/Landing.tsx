@@ -8,19 +8,19 @@ import './landing.css';
 const REPO = 'https://github.com/Venkat5599/x402-Intent-Firewall';
 const NPM = 'https://www.npmjs.com/package/@venkat5599/x402-firewall-sdk';
 const APP = '/app';
-const src = (file: string, line: number) => `${REPO}/blob/335b02c/contracts/${file}.sol#L${line}`; // the commit the live contracts were deployed from
+const src = (file: string, line: number) => `${REPO}/blob/9472b51/contracts/${file}.sol#L${line}`; // the commit the live contracts were deployed from
 
 const RULES = ['Max per payment', 'Daily cap', 'Blocked senders', 'Blacklisted recipients', 'Whitelist mode', 'Rate limit', 'Emergency pause', 'Intent expiry', 'Agent approval', 'Logged on-chain'];
 const KEYS = ['executePayment', 'simulatePayment', 'registerIntent', 'approveIntent', 'rejectIntent', 'executeIntent', 'getStats', 'pause', 'unpause', 'evaluate', 'getDailySpent', 'blockSender', 'blacklistRecipient', 'addAgent', 'getIntent', 'setMinPaymentInterval'];
 
 /** Real revert reasons, each linked to the line that returns it. */
 const REASONS = [
-  { reason: 'Amount exceeds maximum', file: 'X402PolicyEngine', line: 113, when: 'one payment is over the max' },
-  { reason: 'Daily limit exceeded', file: 'X402PolicyEngine', line: 130, when: 'today’s total would pass the cap' },
-  { reason: 'Recipient is blacklisted', file: 'X402PolicyEngine', line: 99, when: 'the owner barred that address' },
-  { reason: 'Sender is blocked', file: 'X402PolicyEngine', line: 94, when: 'the agent itself was cut off' },
-  { reason: 'X402Firewall: paused', file: 'X402PaymentFirewall', line: 126, when: 'the owner hit the brake' },
-  { reason: 'X402Firewall: not approved', file: 'X402PaymentFirewall', line: 257, when: 'an intent skips approval' },
+  { reason: 'Amount exceeds maximum', file: 'X402PolicyEngine', line: 75, when: 'one payment is over the max' },
+  { reason: 'Daily limit exceeded', file: 'X402PolicyEngine', line: 80, when: 'today’s total would pass the cap' },
+  { reason: 'Recipient is blacklisted', file: 'X402PolicyEngine', line: 70, when: 'the owner barred that address' },
+  { reason: 'Sender is blocked', file: 'X402PolicyEngine', line: 69, when: 'the agent itself was cut off' },
+  { reason: 'Firewall paused', file: 'X402PaymentFirewall', line: 143, when: 'the owner hit the brake' },
+  { reason: 'X402Firewall: not approved', file: 'X402PaymentFirewall', line: 114, when: 'an intent skips approval' },
 ];
 
 const PRESETS = ['0.01', '100', '15000'];

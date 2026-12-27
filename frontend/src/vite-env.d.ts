@@ -4,5 +4,4 @@ interface ImportMetaEnv {
   readonly VITE_RPC_URL?: string;
   readonly VITE_FIREWALL_ADDRESS?: string;
   readonly VITE_POLICY_ENGINE_ADDRESS?: string;
-  readonly VITE_CONTRACT_VERSION?: string;
 }

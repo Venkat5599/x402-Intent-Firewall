@@ -5,13 +5,11 @@ import { BrowserProvider, Contract, formatEther, parseEther, JsonRpcProvider } f
 // The recorded Cronos testnet deployment, unless the build points somewhere else
 const env = import.meta.env;
 export const CONTRACTS = {
-  policyEngine: env.VITE_POLICY_ENGINE_ADDRESS || '0xD0CE6F16969d81997750afE018A34921DeDd04A0',
-  firewall: env.VITE_FIREWALL_ADDRESS || '0xC3C4E069B294C8ED3841c87d527c942F873CFAA9',
+  policyEngine: env.VITE_POLICY_ENGINE_ADDRESS || '0x2E291aa76297929652eE2B621b8EC8F9c39593e7',
+  firewall: env.VITE_FIREWALL_ADDRESS || '0xc0EaD0971Df17641a533650aae301Cc8b78A05A2',
 };
-/** Version 1 has no cancelIntent and no intent threshold. */
-export const CONTRACT_VERSION = Number(env.VITE_CONTRACT_VERSION || 1);
 
-export const EXPLORER_BASE = 'https://cronos.org/explorer/testnet3';
+export const EXPLORER_BASE = 'https://explorer.cronos.com/testnet';
 const CRONOS_TESTNET_RPC = env.VITE_RPC_URL || 'https://evm-t3.cronos.org';
 
 // ABIs
@@ -151,7 +149,7 @@ export async function readIntent(hash: string): Promise<Intent | null> {
   if (i.createdAt === 0n) return null;
   const expiry = Number(i.expiry);
   const status = Number(i.status);
-  return { hash: i.intentHash, sender: i.sender, recipient: i.recipient, amount: i.amount, expiry, status: status < 2 && Date.now() / 1000 >= expiry ? 4 : status, riskScore: Number(i.riskScore), reason: i.reason };
+  return { hash: i.intentHash, sender: i.sender, recipient: i.recipient, amount: i.amount, expiry, status, riskScore: Number(i.riskScore), reason: i.reason };
 }
 
 /** The sender's latest intents, newest first. */

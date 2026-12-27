@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { formatEther, isAddress, isHexString, parseEther } from 'ethers';
-import { CONTRACT_VERSION, STATUS, isAgent, readIntent, readIntents, write, type Intent } from '../hooks/useContracts';
+import { STATUS, isAgent, readIntent, readIntents, write, type Intent } from '../hooks/useContracts';
 import type { useWallet } from '../hooks/useWallet';
 import { useWrite } from '../hooks/useWrite';
 import { cro, short } from '../format';
@@ -80,7 +80,7 @@ export default function Intents({ wallet, onDone }: { wallet: ReturnType<typeof 
                     <td>{new Date(i.expiry * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</td>
                     <td className="d-acts">
                       {i.status === 1 && <button type="button" className="d-line-btn" disabled={!!busy} onClick={() => run(i.hash, () => write('firewall', 'executeIntent', [i.hash], i.amount), 'Paid.')}>{busy === i.hash ? 'Waiting…' : 'Pay'}</button>}
-                      {i.status < 2 && CONTRACT_VERSION >= 2 && <button type="button" className="d-line-btn" disabled={!!busy} onClick={() => run(i.hash, () => write('firewall', 'cancelIntent', [i.hash]), 'Cancelled.')}>Cancel</button>}
+                      {i.status < 2 && <button type="button" className="d-line-btn" disabled={!!busy} onClick={() => run(i.hash, () => write('firewall', 'cancelIntent', [i.hash]), 'Cancelled.')}>Cancel</button>}
                       <button type="button" className="d-line-btn" onClick={() => navigator.clipboard?.writeText(i.hash)} aria-label="Copy intent hash" title={i.hash}>Copy hash</button>
                     </td>
                   </tr>

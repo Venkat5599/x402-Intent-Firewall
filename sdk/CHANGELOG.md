@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `getIntent` throws on a network error instead of returning null.
 - Each `on...` method returns its own unsubscribe function. `removeAllListeners` is gone.
 - `ethers` is a peer dependency only.
+- `DEPLOYED_CONTRACTS.testnet` points at the version 2 contracts.
 
 ### Removed
 - `X402ProtectedPaymentHandler`: it approved its own intents. Use `/http`.
@@ -26,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Refusals are caught by gas estimation, so they no longer cost gas
+- A refusal keeps its reason when the node drops it
+- Explorer links use the explorer's current address
 - `simulate` and `intent` in the CLI no longer ask for a private key
 - `batchPay` adds amounts exactly instead of as floating point
 

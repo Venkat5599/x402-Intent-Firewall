@@ -66,8 +66,8 @@ npx x402-firewall simulate <sender> <recipient> 15000
 npx x402-firewall help
 ```
 
-## Contract versions
+## Contracts
 
-The recorded testnet deployment is version 1 (`DEPLOYED_CONTRACTS.testnet.version`). `tryPay`, `cancelIntent` and `setIntentThreshold` need version 2: pass `firewallAddress` and `policyEngineAddress` for your own deployment.
+`DEPLOYED_CONTRACTS` holds the recorded testnet deployment. To use your own, pass `firewallAddress` and `policyEngineAddress`. SDK 2.0 needs the version 2 contracts: 1.x used an earlier deployment without `tryPayment`, `cancelIntent` or an intent threshold.
 
 MIT

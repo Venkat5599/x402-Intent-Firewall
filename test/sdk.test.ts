@@ -39,6 +39,14 @@ describe("SDK", () => {
     expect((await fw.getStats()).totalVolume).to.equal("1.5");
   });
 
+  it("still names the reason when the sender cannot cover the amount", async () => {
+    const { as, payer, shop } = await setup();
+    await network.provider.send("hardhat_setBalance", [payer.address, "0x" + cro("2").toString(16)]);
+    const poor = await as(payer);
+    expect(await poor.pay(shop.address, "101")).to.include({ success: false, code: "EXCEEDS_MAX", reason: "Amount exceeds maximum" });
+    expect(await poor.pay(shop.address, "50")).to.include({ success: false, code: "INSUFFICIENT_FUNDS" });
+  });
+
   it("tryPay reports a refusal with its transaction, and the event fires", async () => {
     const { fw, shop } = await setup();
     const seen = new Promise<any>((resolve) => fw.onPaymentBlocked(resolve));

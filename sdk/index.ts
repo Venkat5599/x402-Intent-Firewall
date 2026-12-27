@@ -13,17 +13,16 @@ import { FirewallError, parseFirewallError, type FirewallErrorCode } from './err
 
 export { FirewallError, parseFirewallError, type FirewallErrorCode } from './errors';
 
-export const CRONOS_TESTNET = { chainId: 338, name: 'Cronos Testnet', rpc: 'https://evm-t3.cronos.org', explorer: 'https://cronos.org/explorer/testnet3' };
-export const CRONOS_MAINNET = { chainId: 25, name: 'Cronos Mainnet', rpc: 'https://evm.cronos.org', explorer: 'https://cronos.org/explorer' };
+export const CRONOS_TESTNET = { chainId: 338, name: 'Cronos Testnet', rpc: 'https://evm-t3.cronos.org', explorer: 'https://explorer.cronos.com/testnet' };
+export const CRONOS_MAINNET = { chainId: 25, name: 'Cronos Mainnet', rpc: 'https://evm.cronos.org', explorer: 'https://explorer.cronos.com' };
 
 export type Network = 'testnet' | 'mainnet';
 
-/** `version` 1 is the original deployment: no tryPay, cancelIntent, intent threshold or enforcer list. */
 export const DEPLOYED_CONTRACTS: Record<Network, { firewall: string; policyEngine: string; version: number }> = {
   testnet: {
-    firewall: '0xC3C4E069B294C8ED3841c87d527c942F873CFAA9',
-    policyEngine: '0xD0CE6F16969d81997750afE018A34921DeDd04A0',
-    version: 1,
+    firewall: '0xc0EaD0971Df17641a533650aae301Cc8b78A05A2',
+    policyEngine: '0x2E291aa76297929652eE2B621b8EC8F9c39593e7',
+    version: 2,
   },
   mainnet: { firewall: '', policyEngine: '', version: 0 },
 };
@@ -165,8 +164,8 @@ export class X402Firewall {
   // ---- paying ----
 
   /** Pay through the firewall. A refusal is normally caught before sending, so it costs no gas. */
-  pay(recipient: string, amount: string): Promise<PaymentResult> {
-    return this.result(() => this.contract.executePayment(recipient, { value: parseEther(amount) }));
+  async pay(recipient: string, amount: string): Promise<PaymentResult> {
+    return this.named(await this.result(() => this.contract.executePayment(recipient, { value: parseEther(amount) })), recipient, amount);
   }
 
   /** Like pay, but a refusal is sent, refunded and recorded on-chain as PaymentBlocked. Costs gas either way. */
@@ -175,7 +174,8 @@ export class X402Firewall {
     const result = await this.result(() => this.contract.tryPayment(recipient, { value: parseEther(amount) }), (receipt) => {
       blocked = this.log(receipt, 'PaymentBlocked')?.reason ?? '';
     });
-    if (!result.success || !blocked) return result;
+    if (!result.success) return this.named(result, recipient, amount);
+    if (!blocked) return result;
     const { code, reason } = parseFirewallError(blocked);
     return { success: false, code, reason, txHash: result.txHash };
   }
@@ -218,9 +218,7 @@ export class X402Firewall {
     const i = await this.contract.getIntent(intentHash);
     if (i.createdAt === 0n) return null;
     const expiry = Number(i.expiry);
-    let status = Number(i.status) as IntentStatus;
-    // the first deployment reports an expired intent as still open
-    if (status <= IntentStatus.APPROVED && Date.now() / 1000 >= expiry) status = IntentStatus.EXPIRED;
+    const status = Number(i.status) as IntentStatus;
     return { intentHash: i.intentHash, sender: i.sender, recipient: i.recipient, amount: formatEther(i.amount), expiry, status, riskScore: Number(i.riskScore), reason: i.reason, createdAt: Number(i.createdAt) };
   }
 
@@ -287,6 +285,19 @@ export class X402Firewall {
   }
 
   // ---- internals ----
+
+  /**
+   * Nodes drop the reason when the sender cannot cover the amount, and mined reverts never carry one.
+   * The simulation and the balance can still say what was wrong.
+   */
+  private async named(result: PaymentResult, recipient: string, amount: string): Promise<PaymentResult> {
+    if (result.success || result.code !== 'UNKNOWN') return result;
+    const sender = await this.signer!.getAddress();
+    const [check, balance] = await Promise.all([this.simulate(sender, recipient, amount), this.provider.getBalance(sender)]);
+    if (!check.allowed) return { ...result, code: parseFirewallError(check.reason).code, reason: check.reason };
+    if (balance < parseEther(amount)) return { ...result, code: 'INSUFFICIENT_FUNDS', reason: 'Not enough CRO for the payment and gas' };
+    return result;
+  }
 
   private log(receipt: ContractTransactionReceipt, name: string): Record<string, any> | undefined {
     for (const log of receipt.logs) {

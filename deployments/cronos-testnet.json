@@ -1,7 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "chainId": 338,
-  "firewall": "0xC3C4E069B294C8ED3841c87d527c942F873CFAA9",
-  "policyEngine": "0xD0CE6F16969d81997750afE018A34921DeDd04A0",
-  "block": 67687387
+  "firewall": "0xc0EaD0971Df17641a533650aae301Cc8b78A05A2",
+  "policyEngine": "0x2E291aa76297929652eE2B621b8EC8F9c39593e7",
+  "deployer": "0x7f2404f3e013D022BecF3813fc41790A04c678c6",
+  "block": 136374685
 }

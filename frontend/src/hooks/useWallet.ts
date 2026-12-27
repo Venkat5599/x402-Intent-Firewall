@@ -18,7 +18,7 @@ const CRONOS_TESTNET_CONFIG = {
     decimals: 18,
   },
   rpcUrls: ['https://evm-t3.cronos.org'],
-  blockExplorerUrls: ['https://cronos.org/explorer/testnet3'],
+  blockExplorerUrls: ['https://explorer.cronos.com/testnet'],
 };
 
 interface EthereumProvider {
