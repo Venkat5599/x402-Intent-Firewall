@@ -5,9 +5,9 @@
 ### An agent can be talked into anything. The contract holding its spending limit can't.
 
 [![CI](https://github.com/Venkat5599/x402-Intent-Firewall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Venkat5599/x402-Intent-Firewall/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-56%20passing-2ecc71)
+![Tests](https://img.shields.io/badge/tests-57%20passing-2ecc71)
 [![npm](https://img.shields.io/npm/v/@venkat5599/x402-firewall-sdk.svg)](https://www.npmjs.com/package/@venkat5599/x402-firewall-sdk)
-[![Network](https://img.shields.io/badge/network-Cronos%20testnet-0270c0)](https://cronos.org/explorer/testnet3/address/0xC3C4E069B294C8ED3841c87d527c942F873CFAA9)
+[![Network](https://img.shields.io/badge/network-Cronos%20testnet-0270c0)](https://explorer.cronos.com/testnet/address/0xc0EaD0971Df17641a533650aae301Cc8b78A05A2)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 ![Stack](https://img.shields.io/badge/Solidity%20·%20TypeScript%20·%20React-14151a)
 
@@ -28,10 +28,10 @@ REQUESTED  ≠  ALLOWED  ≠  PAID
 | Surface | Status | Where to check |
 |---|---|---|
 | App and dashboard | Live | [x402-intent-firewall.vercel.app](https://x402-intent-firewall.vercel.app) |
-| Contracts on Cronos testnet | Live, version 1 | [Firewall](https://cronos.org/explorer/testnet3/address/0xC3C4E069B294C8ED3841c87d527c942F873CFAA9) · [Policy engine](https://cronos.org/explorer/testnet3/address/0xD0CE6F16969d81997750afE018A34921DeDd04A0) |
-| Contracts, version 2 | In this repo and tested, not deployed yet | [`contracts/`](contracts) · [what it fixes](docs/SECURITY.md#known-problems-in-the-live-testnet-contracts) |
+| Contracts on Cronos testnet | Live, version 2 | [Firewall](https://explorer.cronos.com/testnet/address/0xc0EaD0971Df17641a533650aae301Cc8b78A05A2) · [Policy engine](https://explorer.cronos.com/testnet/address/0x2E291aa76297929652eE2B621b8EC8F9c39593e7) |
+| Review agent | Live, deciding intents | [Its decisions on testnet](docs/EVIDENCE.md) |
 | SDK 2.0 | In this repo, not published yet | [`sdk/`](sdk) · [changelog](sdk/CHANGELOG.md) |
-| Tests | 56 passing, on every push | [CI runs](https://github.com/Venkat5599/x402-Intent-Firewall/actions) |
+| Tests | 57 passing, on every push | [CI runs](https://github.com/Venkat5599/x402-Intent-Firewall/actions) |
 | Mainnet, audit | Neither yet | [Security](docs/SECURITY.md) |
 
 ## The 20-second pitch
@@ -115,7 +115,7 @@ whitelistEnabled   false
 | ![A 20 CRO intent paid after review, and a 1 CRO intent waiting](docs/media/intents.webp) | ![Owner controls for limits, lists and pausing](docs/media/owner-controls.webp) |
 | The 20 CRO intent was approved with risk 20 and the reason "Known shop", then paid. | Shown only to the owner's wallet. The contract enforces that too. |
 
-Both were taken during the browser tests, which run the version 2 contracts on a local chain. The picture at the top is the app reading the live testnet contracts.
+Both were taken during the browser tests, which run the same contracts on a local chain. The picture at the top is the app reading the live testnet contracts.
 
 ## The problem
 
@@ -254,13 +254,15 @@ Each row has a test that checks the payment is refused and that the free simulat
 
 ## Engineering decisions and the hard problems
 
-**A revert erases its own evidence.** Version 1 counted blocked payments and then reverted, which undid the count. It read 0 however many payments were stopped. That's why `tryPayment` exists.
+**A revert erases its own evidence.** The first version counted blocked payments and then reverted, which undid the count. It read 0 however many payments were stopped. That's why `tryPayment` exists.
 
-**The simulation has to be the same code.** Version 1 had two copies of the rules, and the simulated one skipped the rate limit and the allowlist. Version 2 has a single `_check` behind both, and a test throws 300 random payments at it to confirm they agree.
+**The simulation has to be the same code.** The first version had two copies of the rules, and the simulated one skipped the rate limit and the allowlist. Now there is a single `_check` behind both, and a test throws 300 random payments at it to confirm they agree.
 
-**Reading a limit and spending it are different permissions.** `evaluate` adds to the sender's daily total. In version 1 anyone could call it with someone else's address until that sender was locked out for the day. Now only the firewall can.
+**Reading a limit and spending it are different permissions.** `evaluate` adds to the sender's daily total. In the first version anyone could call it with someone else's address until that sender was locked out for the day. Now only the firewall can.
 
 **A transaction hash proves a payment, not who made it.** Hashes are public. For paid requests the payer also signs the hash together with the method and path.
+
+**The node doesn't always say why.** When a sender can't cover the amount, Cronos answers "missing revert data" and the contract's reason is lost. The SDK then asks the simulation, so you still get `Amount exceeds maximum`.
 
 **The public RPC drops large batches.** `ethers` groups parallel reads into one request, and past a certain size the response never came back. Every client here sends one call per request.
 
@@ -268,11 +270,12 @@ Each row has a test that checks the payment is refused and that the free simulat
 
 | Item | Status |
 |---|---|
-| Limits enforced on testnet | Real. 14 payments executed through version 1 |
+| Payment, refusal, reviewed intents and a paid HTTP request on testnet | Real. [Every transaction](docs/EVIDENCE.md) |
+| Review agent deciding intents on testnet | Real |
 | Dashboard reading live contracts | Real |
-| Version 2 contracts, SDK 2.0, review agent, paid HTTP | Built and tested on a local chain. Not deployed or published |
-| Daily-cap hole in the live version 1 contracts | Still there until version 2 is deployed |
 | Dashboard payments | Browser tests use a simulated wallet that sends real transactions to a local chain |
+| Source verified on the explorer | Pending. The explorer has not indexed the new contracts yet |
+| SDK 2.0 | In this repo. npm still has the older version |
 | Security audit | Not done |
 | Mainnet | Not deployed |
 
@@ -284,16 +287,16 @@ Each row has a test that checks the payment is refused and that the free simulat
 | Contracts: policy rules | 15 |
 | Contracts: intents | 7 |
 | Contracts: permissions | 4 |
-| SDK | 5 |
+| SDK | 6 |
 | Paid HTTP endpoint | 5 |
 | Review agent | 2 |
 | Backend API | 2 |
 | Recorded addresses match the code | 1 |
 | Dashboard, in a browser | 6 |
-| **Total** | **56** |
+| **Total** | **57** |
 
 ```bash
-npm test                                           # the first 50
+npm test                                           # the first 51
 cd frontend && npx playwright install chromium
 npm test                                           # the 6 browser tests
 ```
@@ -323,11 +326,11 @@ Copy `.env.example` to `.env`. Every variable has a comment there.
 | `APPROVE_BELOW`, `REJECT_FROM` | The scores it decides on its own |
 | `REQUESTS_PER_MINUTE` | API limit per client address |
 | `PAY_TO`, `PRICE_CRO` | The paid endpoint |
-| `VITE_FIREWALL_ADDRESS`, `VITE_POLICY_ENGINE_ADDRESS`, `VITE_CONTRACT_VERSION` | Pointing a frontend build at another deployment |
+| `VITE_FIREWALL_ADDRESS`, `VITE_POLICY_ENGINE_ADDRESS` | Pointing a frontend build at another deployment |
 
 ## Deploy
 
-**Contracts.** `npm run deploy:testnet` deploys both, sets the limits, connects them, reads everything back and writes `deployments/cronos-testnet.json`. Put the new addresses in `sdk/index.ts` and `frontend/src/hooks/useContracts.ts`, with version 2 in both. `npm test` fails until the addresses match.
+**Contracts.** `npm run deploy:testnet` deploys both, sets the limits, connects them, reads everything back and writes `deployments/cronos-testnet.json`. Put the new addresses in `sdk/index.ts` and `frontend/src/hooks/useContracts.ts`; `npm test` fails until they match. Then `npx hardhat run scripts/live-check.ts --network cronos-testnet` uses the deployment for real, with the backend running.
 
 **Backend.** `npm run bundle -w backend` builds one file. Copy it to `/opt/x402-firewall/server.cjs`, [`deploy/x402-firewall.service`](deploy/x402-firewall.service) to `/etc/systemd/system/`, and the backend variables to `/etc/x402-firewall.env` with mode 600. Run `systemctl enable --now x402-firewall`. It listens on localhost, so put a reverse proxy with HTTPS in front.
 
@@ -341,10 +344,10 @@ sdk/           TypeScript SDK, React hooks, paid HTTP, CLI
 backend/       review agent and HTTP API
 frontend/      landing page at /, dashboard at /app, browser tests
 test/          contract, SDK, agent and API tests
-scripts/       contract deployment
+scripts/       contract deployment and the live check
 deploy/        systemd unit for the backend
 deployments/   recorded addresses
-docs/          architecture, paid HTTP, security
+docs/          architecture, paid HTTP, security, testnet evidence
 ```
 
 ## Tech stack

@@ -19,11 +19,11 @@ The contracts have not been audited. Use them on testnet.
 
 Ownership moves in two steps: the new owner must accept.
 
-## Known problems in the live testnet contracts
+## Fixed since the first deployment
 
-The contracts at the addresses in [`deployments/cronos-testnet.json`](../deployments/cronos-testnet.json) are version 1, built from commit `335b02c`. The source in this repository is version 2 and fixes these:
+The first contracts, `0xC3C4E069B294C8ED3841c87d527c942F873CFAA9` and `0xD0CE6F16969d81997750afE018A34921DeDd04A0`, are still on testnet and still have these problems. Don't use them.
 
-| Version 1 | Version 2 |
+| First deployment | Now |
 |---|---|
 | Anyone can call `evaluate` and use up another sender's daily cap | Only registered enforcers can |
 | A refused payment leaves no trace, though the contract counts "blocked" | `tryPayment` refunds and records it |
