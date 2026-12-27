@@ -1,4 +1,5 @@
 import cors from 'cors';
+import { rateLimit } from 'express-rate-limit';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { isAddress, isHexString, parseEther } from 'ethers';
 import { IntentStatus, type X402Firewall } from '@venkat5599/x402-firewall-sdk';
@@ -11,6 +12,8 @@ export interface AppOptions {
   /** True when the agent holds a key and is deciding intents */
   deciding: boolean;
   origins: string[];
+  /** Requests allowed per client address per minute */
+  perMinute?: number;
   /** Turns on the paid endpoint */
   paid?: { payTo: string; price: string };
 }
@@ -29,10 +32,13 @@ function addressOf(name: string, value: unknown): string {
   throw new BadRequest(`${name} must be an address`);
 }
 
-export function createApp({ firewall, agent, deciding, origins, paid }: AppOptions) {
+export function createApp({ firewall, agent, deciding, origins, perMinute = 60, paid }: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
+  // the reverse proxy on this machine is the only one whose client address is believed
+  app.set('trust proxy', 'loopback');
   app.use(cors({ origin: origins, exposedHeaders: ['X-PAYMENT-RESPONSE'] }));
+  app.use(rateLimit({ windowMs: 60_000, limit: perMinute, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } }));
   app.use(express.json({ limit: '10kb' }));
   const route = (handler: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => { handler(req, res).catch(next); };
 

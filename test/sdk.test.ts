@@ -210,4 +210,16 @@ describe("HTTP API", () => {
       await new Promise((resolve) => server.close(resolve));
     }
   });
+
+  it("limits each client address", async () => {
+    const { fw } = await setup();
+    const app = createApp({ firewall: fw, agent: new ReviewAgent(fw, { thresholds, lookback: 10 }), deciding: false, origins: [], perMinute: 2 });
+    const server = await new Promise<Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    const call = (from: string) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/stats`, { headers: { "X-Forwarded-For": from } }).then((r) => r.status);
+    try {
+      expect([await call("1.1.1.1"), await call("1.1.1.1"), await call("1.1.1.1"), await call("2.2.2.2")]).to.deep.equal([200, 200, 429, 200]);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

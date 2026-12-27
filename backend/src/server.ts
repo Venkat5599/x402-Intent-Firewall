@@ -34,10 +34,12 @@ async function main() {
   const app = createApp({
     firewall, agent, deciding: !!key,
     origins: (env.ALLOWED_ORIGINS || 'http://localhost:5173').split(',').map((o) => o.trim()),
+    perMinute: number('REQUESTS_PER_MINUTE', 60),
     paid: env.PAY_TO ? { payTo: env.PAY_TO, price: env.PRICE_CRO || '0.01' } : undefined,
   });
   const port = number('PORT', 3000);
-  const server = app.listen(port, () => console.log(`Listening on ${port}. Firewall ${firewall.address}. Agent ${key ? 'deciding intents' : 'off, no AGENT_PRIVATE_KEY'}.`));
+  const host = env.HOST || '127.0.0.1';
+  const server = app.listen(port, host, () => console.log(`Listening on ${host}:${port}. Firewall ${firewall.address}. Agent ${key ? 'deciding intents' : 'off, no AGENT_PRIVATE_KEY'}.`));
 
   let timer: NodeJS.Timeout | undefined;
   const loop = async () => {

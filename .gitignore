@@ -7,10 +7,12 @@ artifacts/
 cache/
 typechain-types/
 dist/
+bundle/
 
 # Environment
 .env
 .env.local
+.env.addresses
 
 # IDE
 .vscode/
