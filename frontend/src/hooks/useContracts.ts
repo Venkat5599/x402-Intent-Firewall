@@ -1,16 +1,18 @@
 import { useState, useCallback } from 'react';
+import { getActiveProvider } from './useWallet';
 import { BrowserProvider, Contract, formatEther, parseEther, JsonRpcProvider } from 'ethers';
 
-// NEW Deployed contracts on Cronos Testnet
+// The recorded Cronos testnet deployment, unless the build points somewhere else
+const env = import.meta.env;
 export const CONTRACTS = {
-  policyEngine: '0xD0CE6F16969d81997750afE018A34921DeDd04A0',
-  firewall: '0xC3C4E069B294C8ED3841c87d527c942F873CFAA9',
-  // Legacy (still works)
-  router: '0x2ffE191B2086551BA80DabfFC77652BED4a179ee',
+  policyEngine: env.VITE_POLICY_ENGINE_ADDRESS || '0xD0CE6F16969d81997750afE018A34921DeDd04A0',
+  firewall: env.VITE_FIREWALL_ADDRESS || '0xC3C4E069B294C8ED3841c87d527c942F873CFAA9',
 };
+/** Version 1 has no cancelIntent and no intent threshold. */
+export const CONTRACT_VERSION = Number(env.VITE_CONTRACT_VERSION || 1);
 
 export const EXPLORER_BASE = 'https://cronos.org/explorer/testnet3';
-const CRONOS_TESTNET_RPC = 'https://evm-t3.cronos.org';
+const CRONOS_TESTNET_RPC = env.VITE_RPC_URL || 'https://evm-t3.cronos.org';
 
 // ABIs
 const POLICY_ENGINE_ABI = [
@@ -34,7 +36,10 @@ const FIREWALL_ABI = [
   // Direct execution
   'function executePayment(address recipient) payable',
   // View functions
-  'function getIntent(bytes32 intentHash) view returns (tuple(bytes32,address,address,uint256,uint256,uint8,uint256,string,uint256))',
+  'function getIntent(bytes32 intentHash) view returns (tuple(bytes32 intentHash, address sender, address recipient, uint256 amount, uint256 expiry, uint8 status, uint256 riskScore, string reason, uint256 createdAt))',
+  'function getSenderIntents(address sender) view returns (bytes32[])',
+  'function cancelIntent(bytes32 intentHash)',
+  'function addAgent(address agent)',
   'function getStats() view returns (uint256,uint256,uint256,uint256,uint256,uint256)',
   'function simulatePayment(address sender, address recipient, uint256 amount) view returns (bool allowed, string reason)',
   'function paused() view returns (bool)',
@@ -53,6 +58,8 @@ const FIREWALL_ABI = [
 
 const POLICY_ENGINE_ADMIN_ABI = [
   ...POLICY_ENGINE_ABI,
+  'function setGlobalMaxPayment(uint256 max)',
+  'function setGlobalDailyLimit(uint256 limit)',
   'function blockSender(address sender, bool blocked)',
   'function blacklistRecipient(address recipient, bool blacklisted)',
   'function whitelistRecipient(address recipient, bool whitelisted)',
@@ -96,29 +103,64 @@ export interface ExecutionResult {
   error?: string;
   revertReason?: string;
   intentHash?: string;
+  /** The user declined in their wallet, so nothing was sent. */
+  cancelled?: boolean;
 }
+
+// One shared reader, one request per call: the public RPC drops large JSON-RPC batches.
+export const readProvider = new JsonRpcProvider(CRONOS_TESTNET_RPC, 338, { staticNetwork: true, batchMaxCount: 1 });
 
 function getReadOnlyProvider() {
-  return new JsonRpcProvider(CRONOS_TESTNET_RPC);
+  return readProvider;
 }
 
+/** The wallet the user connected, not just whichever one the page finds first. */
 function getWalletProvider() {
-  let provider = null;
-  if (typeof window.ethereum !== 'undefined') {
-    if (window.ethereum.providers?.length) {
-      provider = window.ethereum.providers.find(
-        (p: { isMetaMask?: boolean; isPhantom?: boolean }) => p.isMetaMask && !p.isPhantom
-      );
-    }
-    if (!provider && window.ethereum.isMetaMask && !window.ethereum.isPhantom) {
-      provider = window.ethereum;
-    }
-    if (!provider) provider = window.ethereum;
-  }
+  const provider = getActiveProvider();
   if (!provider) throw new Error('No wallet connected');
   return new BrowserProvider(provider);
 }
 
+/** The contract's own reason when there is one, otherwise the shortest thing ethers says. */
+export function explain(err: unknown): string {
+  const e = err as { code?: string | number; reason?: string; shortMessage?: string; message?: string };
+  if (e.code === 'ACTION_REJECTED' || e.code === 4001) return 'Cancelled in the wallet. Nothing was sent.';
+  const reason = (e.reason || e.message?.match(/X402[A-Za-z]*: ([^"']+)/)?.[1] || '').replace(/^X402[A-Za-z]*: /, '');
+  return reason || e.shortMessage || e.message || 'Transaction failed';
+}
+
+/** Send one transaction from the connected wallet and wait for it. Throws an Error with a readable reason. */
+export async function write(target: 'firewall' | 'policyEngine', method: string, args: unknown[], value?: bigint): Promise<string> {
+  try {
+    const signer = await getWalletProvider().getSigner();
+    const contract = new Contract(CONTRACTS[target], target === 'firewall' ? FIREWALL_ABI : POLICY_ENGINE_ADMIN_ABI, signer);
+    const tx = await contract[method](...args, value === undefined ? {} : { value });
+    return (await tx.wait()).hash;
+  } catch (err) {
+    throw new Error(explain(err));
+  }
+}
+
+export const STATUS = ['Waiting for review', 'Approved', 'Rejected', 'Paid', 'Expired', 'Cancelled'] as const;
+export interface Intent { hash: string; sender: string; recipient: string; amount: bigint; expiry: number; status: number; riskScore: number; reason: string }
+
+const reader = () => new Contract(CONTRACTS.firewall, FIREWALL_ABI, readProvider);
+
+export async function readIntent(hash: string): Promise<Intent | null> {
+  const i = await reader().getIntent(hash);
+  if (i.createdAt === 0n) return null;
+  const expiry = Number(i.expiry);
+  const status = Number(i.status);
+  return { hash: i.intentHash, sender: i.sender, recipient: i.recipient, amount: i.amount, expiry, status: status < 2 && Date.now() / 1000 >= expiry ? 4 : status, riskScore: Number(i.riskScore), reason: i.reason };
+}
+
+/** The sender's latest intents, newest first. */
+export async function readIntents(sender: string, count = 20): Promise<Intent[]> {
+  const hashes: string[] = [...(await reader().getSenderIntents(sender))].reverse().slice(0, count);
+  return (await Promise.all(hashes.map(readIntent))).filter((i): i is Intent => i !== null);
+}
+
+export const isAgent = (address: string): Promise<boolean> => reader().authorizedAgents(address);
 
 export function useContracts() {
   const [isLoading, setIsLoading] = useState(false);
@@ -172,9 +214,10 @@ export function useContracts() {
     try {
       const provider = getReadOnlyProvider();
       const policyEngine = new Contract(CONTRACTS.policyEngine, POLICY_ENGINE_ABI, provider);
+      const firewall = new Contract(CONTRACTS.firewall, FIREWALL_ABI, provider);
       const amountWei = parseEther(amountInCRO);
       const [evaluateResult, senderBlocked, recipientBlacklisted, dailySpent, dailyRemaining] = await Promise.all([
-        policyEngine.evaluateView(sender, recipient, amountWei),
+        firewall.simulatePayment(sender, recipient, amountWei), // policy engine plus the pause switch
         policyEngine.senderBlocked(sender),
         policyEngine.recipientBlacklist(recipient),
         policyEngine.getDailySpent(sender),
@@ -210,19 +253,13 @@ export function useContracts() {
       const firewall = new Contract(CONTRACTS.firewall, FIREWALL_ABI, signer);
       const amountWei = parseEther(amountInCRO);
 
-      console.log('Executing payment through x402 Firewall...');
-      console.log('  Recipient:', recipient);
-      console.log('  Amount:', amountInCRO, 'CRO');
-      console.log('  Firewall:', CONTRACTS.firewall);
 
       const tx = await firewall.executePayment(recipient, { 
         value: amountWei,
         gasLimit: 300000,
       });
       
-      console.log('TX submitted:', tx.hash);
       const receipt = await tx.wait();
-      console.log('Confirmed in block:', receipt.blockNumber);
 
       setIsExecuting(false);
       return {
@@ -232,20 +269,31 @@ export function useContracts() {
         gasUsed: receipt.gasUsed.toString(),
       };
     } catch (err: unknown) {
-      console.error('Execution error:', err);
-      let errorMessage = 'Transaction failed';
-      let revertReason = '';
-      if (err instanceof Error) {
-        errorMessage = err.message;
-        if (errorMessage.includes('X402Firewall:')) {
-          const match = errorMessage.match(/X402Firewall: (.+?)(?:"|$)/);
-          if (match) revertReason = match[1];
-        }
-        if (errorMessage.includes('user rejected')) errorMessage = 'Transaction rejected';
-      }
-      setError(errorMessage);
       setIsExecuting(false);
-      return { success: false, txHash: '', error: errorMessage, revertReason: revertReason || undefined };
+      const e = err as { code?: string | number; shortMessage?: string; message?: string; reason?: string; receipt?: { hash: string; blockNumber: number; gasUsed: bigint } };
+      if (e.code === 'ACTION_REJECTED' || e.code === 4001) {
+        return { success: false, cancelled: true, txHash: '', error: 'Cancelled in the wallet. Nothing was sent.' };
+      }
+      const message = e.shortMessage || e.message || 'Transaction failed';
+      let revertReason = e.reason || (e.message || '').match(/X402Firewall: ([^"]+)/)?.[1];
+      // A mined revert carries no reason, so ask the contract which rule applies.
+      if (!revertReason && e.receipt) {
+        try {
+          const sender = await (await getWalletProvider().getSigner()).getAddress();
+          const reader = new Contract(CONTRACTS.firewall, FIREWALL_ABI, getReadOnlyProvider());
+          const [allowed, reason] = await reader.simulatePayment(sender, recipient, parseEther(amountInCRO));
+          if (!allowed) revertReason = reason;
+        } catch { /* keep the plain message */ }
+      }
+      setError(message);
+      return {
+        success: false,
+        txHash: e.receipt?.hash ?? '',
+        blockNumber: e.receipt?.blockNumber,
+        gasUsed: e.receipt?.gasUsed.toString(),
+        error: message,
+        revertReason: revertReason?.replace(/^X402Firewall: /, ''),
+      };
     }
   }, []);
 
@@ -256,121 +304,5 @@ export function useContracts() {
     return formatEther(balance);
   }, []);
 
-  // Admin: Pause firewall
-  const pauseFirewall = useCallback(async (): Promise<boolean> => {
-    try {
-      const provider = getWalletProvider();
-      const signer = await provider.getSigner();
-      const firewall = new Contract(CONTRACTS.firewall, FIREWALL_ABI, signer);
-      const tx = await firewall.pause();
-      await tx.wait();
-      return true;
-    } catch (err) {
-      console.error('Pause failed:', err);
-      return false;
-    }
-  }, []);
-
-  // Admin: Unpause firewall
-  const unpauseFirewall = useCallback(async (): Promise<boolean> => {
-    try {
-      const provider = getWalletProvider();
-      const signer = await provider.getSigner();
-      const firewall = new Contract(CONTRACTS.firewall, FIREWALL_ABI, signer);
-      const tx = await firewall.unpause();
-      await tx.wait();
-      return true;
-    } catch (err) {
-      console.error('Unpause failed:', err);
-      return false;
-    }
-  }, []);
-
-  // Admin: Set rate limit
-  const setRateLimit = useCallback(async (intervalSeconds: number): Promise<boolean> => {
-    try {
-      const provider = getWalletProvider();
-      const signer = await provider.getSigner();
-      const firewall = new Contract(CONTRACTS.firewall, FIREWALL_ABI, signer);
-      const tx = await firewall.setMinPaymentInterval(intervalSeconds);
-      await tx.wait();
-      return true;
-    } catch (err) {
-      console.error('Set rate limit failed:', err);
-      return false;
-    }
-  }, []);
-
-  // Admin: Block sender
-  const blockSender = useCallback(async (sender: string, blocked: boolean): Promise<boolean> => {
-    try {
-      const provider = getWalletProvider();
-      const signer = await provider.getSigner();
-      const policyEngine = new Contract(CONTRACTS.policyEngine, POLICY_ENGINE_ADMIN_ABI, signer);
-      const tx = await policyEngine.blockSender(sender, blocked);
-      await tx.wait();
-      return true;
-    } catch (err) {
-      console.error('Block sender failed:', err);
-      return false;
-    }
-  }, []);
-
-  // Admin: Blacklist recipient
-  const blacklistRecipient = useCallback(async (recipient: string, blacklisted: boolean): Promise<boolean> => {
-    try {
-      const provider = getWalletProvider();
-      const signer = await provider.getSigner();
-      const policyEngine = new Contract(CONTRACTS.policyEngine, POLICY_ENGINE_ADMIN_ABI, signer);
-      const tx = await policyEngine.blacklistRecipient(recipient, blacklisted);
-      await tx.wait();
-      return true;
-    } catch (err) {
-      console.error('Blacklist recipient failed:', err);
-      return false;
-    }
-  }, []);
-
-  // Check if address is owner
-  const checkIsOwner = useCallback(async (address: string): Promise<boolean> => {
-    try {
-      const provider = getReadOnlyProvider();
-      const policyEngine = new Contract(CONTRACTS.policyEngine, POLICY_ENGINE_ABI, provider);
-      const owner = await policyEngine.owner();
-      return owner.toLowerCase() === address.toLowerCase();
-    } catch {
-      return false;
-    }
-  }, []);
-
-  // Check if firewall is paused
-  const checkPaused = useCallback(async (): Promise<boolean> => {
-    try {
-      const provider = getReadOnlyProvider();
-      const firewall = new Contract(CONTRACTS.firewall, FIREWALL_ABI, provider);
-      return await firewall.paused();
-    } catch {
-      return false;
-    }
-  }, []);
-
-  return {
-    isLoading,
-    isExecuting,
-    error,
-    fetchPolicyState,
-    fetchFirewallStats,
-    evaluatePayment,
-    executeRealPayment,
-    getWalletBalance,
-    // Admin functions
-    pauseFirewall,
-    unpauseFirewall,
-    setRateLimit,
-    blockSender,
-    blacklistRecipient,
-    checkIsOwner,
-    checkPaused,
-    contracts: CONTRACTS,
-  };
+  return { isLoading, isExecuting, error, fetchPolicyState, fetchFirewallStats, evaluatePayment, executeRealPayment, getWalletBalance };
 }

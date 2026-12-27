@@ -1,0 +1,26 @@
+/* Colours and type shared by the landing page and the dashboard. */
+@font-face { font-family: "Pretendard"; src: url("./fonts/PretendardVariable.subset.91.woff2") format("woff2"); font-weight: 45 920; font-display: swap; }
+:root {
+  --ui: "Pretendard";
+  color-scheme: light;
+  --background: #ffffff;
+  --card: #ffffff;
+  --foreground: #1b1b1b;
+  --heading: rgb(9 9 9 / 95%);
+  --muted: #f6f6f7;
+  --muted-foreground: rgb(10 10 10 / 62%);
+  --border: rgb(10 10 10 / 10%);
+  --field-edge: #868686; /* 3.6:1 on white, 3.4:1 on the soft grey */
+  --primary: #161616;
+  --primary-foreground: #fafafa;
+  --primary-edge: rgb(0 0 0 / 15%);
+  --destructive: #c0261c;
+  --ring: #048be5;
+  --node: #171717; /* the dots where grid lines cross */
+  --raise: 0 0 0 1px rgb(10 10 10 / 7%), 0 1px 2px rgb(10 10 10 / 5%);
+  --signal: #049bff; /* accents only, never text: 2.9:1 */
+  --live: #e9f5ff;
+  --link: #0270c0; /* the signal blue, dark enough to read */
+  --role-1: #0369b8;
+  --role-2: #c0362c;
+}
